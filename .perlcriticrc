@@ -136,6 +136,7 @@ exclude_functions = print
 [ProhibitNoWarningsRedefine]
 [RequireFatalWarnings]
 [ProhibitUnusedImports]
+allow = Test2::V1
 # Modules imported for a side effect rather than for a symbol, which the policy
 # cannot see.  Its built-in list has the pragmas, re, Test::NoWarnings,
 # Test2::Plugin::NoWarnings and Mojo::Base.  Add your own with an override of
@@ -250,6 +251,7 @@ exclude_functions = print
 [Modules::RequireFilenameMatchesPackage]
 [Modules::RequireNoMatchVarsWithUseEnglish]
 [NamingConventions::Capitalization]
+package_exemptions = main fperlcritic
 [RegularExpressions::ProhibitCaptureWithoutTest]
 [RegularExpressions::ProhibitComplexRegexes]
 [RegularExpressions::ProhibitEnumeratedClasses]

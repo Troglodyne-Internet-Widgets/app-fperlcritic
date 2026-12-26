@@ -9,3 +9,14 @@ variables:
   COPYRIGHT_HOLDER: Troglodyne LLC
   YEAR: '2026'
   CPAN_ID: TEODESIAN
+checks:
+  CriticProfile:
+    overrides:
+      ProhibitUnusedImports:
+        # Test2::V1 -i installs its subs through an import of its own, with no
+        # @EXPORT, so the policy reads -i as an import that nothing uses.
+        allow: Test2::V1
+      NamingConventions::Capitalization:
+        # The distribution is named for its program, fperlcritic, as App::a2p
+        # is named for a2p.  The policy matches each part of a name alone.
+        package_exemptions: main fperlcritic

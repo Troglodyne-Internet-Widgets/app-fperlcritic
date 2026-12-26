@@ -1,0 +1,53 @@
+package App::fperlcritic;
+
+# ABSTRACT: Check perl with Perl::Critic, faster, and with the same results
+
+use 5.014;
+
+use strict;
+use warnings FATAL => 'all';
+
+use App::fperlcritic::Index ();
+
+=head1 SYNOPSIS
+
+    use App::fperlcritic;
+    App::fperlcritic->install;
+
+    # Perl::Critic now runs with the speedups of this distribution.
+    use Perl::Critic;
+    my @violations = Perl::Critic->new( -profile => '.perlcriticrc' )->critique('lib/Foo.pm');
+
+=head1 DESCRIPTION
+
+A check of a large file with many policies is slow, because each policy
+reads the whole document in its own way.  This distribution makes such a
+check faster, with no change to Perl::Critic, to PPI or to any policy.
+
+The rule for each speedup is that a check with it gives the violations that
+a check without it gives.  A speedup that cannot keep that rule falls back to
+the code that it replaces.
+
+The speedups so far:
+
+=over
+
+=item L<App::fperlcritic::Index>
+
+C<find> and C<find_first> of PPI read one flat index of each document, in
+place of a walk of its tree.
+
+=back
+
+=cut
+
+# Turn on every speedup of the distribution, for this process.  A second call
+# does nothing.
+# @returns Bool  true
+# @example App::fperlcritic->install;
+sub install {
+    my ($class) = @_;
+    return App::fperlcritic::Index->install;
+}
+
+1;

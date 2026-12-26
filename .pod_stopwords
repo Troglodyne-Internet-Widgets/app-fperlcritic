@@ -178,6 +178,7 @@ perltidy
 PKI
 plaintext
 POSIX
+PPI
 pragmas
 preflight
 proxied
@@ -225,6 +226,8 @@ sublicense
 subnet
 substring
 subtest
+subtree
+subtrees
 sudo
 symlink
 symlinked
