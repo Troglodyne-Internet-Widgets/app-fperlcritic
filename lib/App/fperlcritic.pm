@@ -37,6 +37,11 @@ The speedups so far:
 C<find> and C<find_first> of PPI read one flat index of each document, in
 place of a walk of its tree.
 
+=item L<App::fperlcritic::Worker>
+
+The policies of one check run in parallel, in workers that take the next
+policy from one queue.
+
 =back
 
 =cut
