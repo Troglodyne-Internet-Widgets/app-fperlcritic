@@ -91,7 +91,7 @@ sub new {
 # Check a source once in a child, one policy after another, then keep what
 # each policy cost and load in this process the modules that the check
 # loaded.  No policy runs in this process.
-# @param   source  Str|ScalarRef|PPI::Document|Perl::Critic::Document  what Perl::Critic->critique takes
+# @param   source  Str|ScalarRef|InstanceOf["PPI::Document"]|InstanceOf["Perl::Critic::Document"]  what Perl::Critic->critique takes
 # @returns HashRef  the cost of each policy in seconds, by its class
 # @throws  dies when the check in the child fails
 # @example my $cost = $worker->warm('lib/Foo.pm');
@@ -138,8 +138,8 @@ sub warm {
 }
 
 # Check a source with the policies in parallel.
-# @param   source  Str|ScalarRef|PPI::Document|Perl::Critic::Document  what Perl::Critic->critique takes
-# @returns List[Perl::Critic::Violation]  what Perl::Critic->critique gives for it
+# @param   source  Str|ScalarRef|InstanceOf["PPI::Document"]|InstanceOf["Perl::Critic::Document"]  what Perl::Critic->critique takes
+# @returns InstanceOf["Perl::Critic::Violation"]  each violation that Perl::Critic->critique gives for it, as a list
 # @example my @violations = $worker->critique('lib/Foo.pm');
 sub critique {
     my ( $self, $source ) = @_;

@@ -34,6 +34,7 @@ backends
 BackPAN
 backtick
 basename
+Baugh
 Bool
 bugtracker
 checksummed
@@ -132,6 +133,7 @@ LDAP
 LDAPS
 LDIF
 lifecycle
+LLC
 lookups
 loopback
 lowercased
@@ -246,6 +248,7 @@ TLDs
 TLS
 TODO
 toolchain
+Troglodyne
 TXT
 TypeTiny
 udev

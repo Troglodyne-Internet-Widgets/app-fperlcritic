@@ -1,6 +1,6 @@
 # NAME
 
-App::fperlcritic - Check perl with Perl::Critic, faster, and with the same results
+App::fperlcritic - Check Perl with Perl::Critic, faster, and with the same results
 
 # VERSION
 

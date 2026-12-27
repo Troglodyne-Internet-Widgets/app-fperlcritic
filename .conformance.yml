@@ -20,3 +20,9 @@ checks:
         # The distribution is named for its program, fperlcritic, as App::a2p
         # is named for a2p.  The policy matches each part of a name alone.
         package_exemptions: main fperlcritic
+  DistIni:
+    overrides:
+      AutoPrereqs:
+        # The test of warm writes this module into a temporary @INC and loads
+        # it, so it is no prerequisite.
+        skip: ^FperlcriticWarmProbe$
