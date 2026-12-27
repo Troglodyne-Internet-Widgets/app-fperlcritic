@@ -1,6 +1,6 @@
 package App::fperlcritic;
 
-# ABSTRACT: Check perl with Perl::Critic, faster, and with the same results
+# ABSTRACT: Check Perl with Perl::Critic, faster, and with the same results
 
 use 5.014;
 
@@ -51,7 +51,6 @@ policy from one queue.
 # @returns Bool  true
 # @example App::fperlcritic->install;
 sub install {
-    my ($class) = @_;
     return App::fperlcritic::Index->install;
 }
 

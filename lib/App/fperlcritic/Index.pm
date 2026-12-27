@@ -19,7 +19,10 @@ use Scalar::Util             ();
 =head1 SYNOPSIS
 
     use App::fperlcritic::Index;
+    use PPI;
     App::fperlcritic::Index->install;
+
+    my $document = PPI::Document->new('lib/Foo.pm');
 
     # Every find and find_first on a node of a PPI::Document now reads the
     # index of that document, and gives what PPI gives.
@@ -43,7 +46,7 @@ The index of a document is built at its first query.  A change to its tree
 through the methods of PPI throws it away, and the next query builds it
 again.  Those methods all go through five subs of L<PPI::Node>, which this
 module wraps.  Code that writes to the C<children> of a node directly must
-call L</forget> for its document.  L<PPI::Lexer> does so while it builds a
+call C<forget> for its document.  L<PPI::Lexer> does so while it builds a
 tree, which is before any query.
 
 An index holds its elements by strong references, as the document does, and
@@ -86,7 +89,7 @@ sub install {
 }
 
 # Throw away the index of the document of each element given.
-# @param   elements  ArrayRef  the elements whose documents changed
+# @param   @elements  PPI::Element  each element whose document changed
 # @returns Bool  true
 # @example App::fperlcritic::Index->forget($document);
 sub forget {
@@ -100,7 +103,7 @@ sub forget {
 
 # The index of the document of a node, built if it has none.
 # @param   node  PPI::Node  any node of the document
-# @returns Maybe[App::fperlcritic::Index]  undef when the node is in no document
+# @returns InstanceOf["App::fperlcritic::Index"]|Undef  the index, or undef when the node is in no document
 # @example my $index = App::fperlcritic::Index->of($statement);
 sub of {
     my ( $class, $node ) = @_;
