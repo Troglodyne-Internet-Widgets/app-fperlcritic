@@ -22,6 +22,8 @@ use Time::HiRes      ();
 use Perl::Critic::Document  ();
 use Perl::Critic::Violation ();
 
+use App::fperlcritic::Index ();
+
 =head1 SYNOPSIS
 
     use Perl::Critic;
@@ -134,7 +136,23 @@ sub warm {
     foreach my $module ( @{ $warm->{modules} } ) {
         next if eval { require $module; 1 };
     }
+    $self->load_cache($source) if !ref $source;
     return $warm->{cost};
+}
+
+# Read the cache of Perl::Critic::Distribution for the distribution of a
+# file into this process, so that no child forked after it reads the cache
+# again.  Each child still compares the stamp of every file, so this is safe
+# in the parent, which runs no policy.  Call it again after a check, to read
+# what that check wrote to the cache.
+# @param   file  Str  a file of the distribution
+# @returns Bool  true when the cache was read
+# @example $worker->load_cache('lib/Foo.pm');
+sub load_cache {
+    my ( $self, $file ) = @_;
+    return 0 if !defined $file || !'Perl::Critic::Distribution'->can('for_file');
+    my $dist = 'Perl::Critic::Distribution'->for_file($file) or return 0;
+    return $dist->can('load_cache') ? !!$dist->load_cache : 0;
 }
 
 # Check a source with the policies in parallel.
@@ -211,6 +229,9 @@ sub _refresh_distribution {
     my $file = $doc->filename;
     return if !defined $file || !'Perl::Critic::Distribution'->can('for_file');
     my $dist = 'Perl::Critic::Distribution'->for_file($file) or return;
+
+    # The collectors can run in children, which would each build the index.
+    App::fperlcritic::Index->of( $doc->ppi_document ) if App::fperlcritic::Index->installed;
     foreach my $policy (@$queue) {
         return if eval { $dist->collected( ref $policy ); 1 };
     }

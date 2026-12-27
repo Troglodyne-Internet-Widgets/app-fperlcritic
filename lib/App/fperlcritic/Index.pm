@@ -88,6 +88,13 @@ sub install {
     return 1;
 }
 
+# Whether install was called in this process.
+# @returns Bool  true when find and find_first read the index
+# @example App::fperlcritic::Index->of($ppi) if App::fperlcritic::Index->installed;
+sub installed {
+    return !!$installed;
+}
+
 # Throw away the index of the document of each element given.
 # @param   @elements  PPI::Element  each element whose document changed
 # @returns Bool  true

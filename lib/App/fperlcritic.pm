@@ -7,7 +7,8 @@ use 5.014;
 use strict;
 use warnings FATAL => 'all';
 
-use App::fperlcritic::Index ();
+use App::fperlcritic::Index  ();
+use App::fperlcritic::Runner ();
 
 =head1 SYNOPSIS
 
@@ -42,6 +43,12 @@ place of a walk of its tree.
 The policies of one check run in parallel, in workers that take the next
 policy from one queue.
 
+=item L<App::fperlcritic::Runner>
+
+The collectors of L<Perl::Critic::Distribution> run at the same time, in
+child processes, so that a refresh takes about as long as its slowest
+collector.
+
 =back
 
 =cut
@@ -51,6 +58,7 @@ policy from one queue.
 # @returns Bool  true
 # @example App::fperlcritic->install;
 sub install {
+    App::fperlcritic::Runner->install;
     return App::fperlcritic::Index->install;
 }
 
