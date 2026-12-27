@@ -1,1 +1,6 @@
 Revision history for App-fperlcritic
+
+0.001 2026-12-27 TEODESIAN
+    - Initial release
+    - Answer find and find_first of PPI from an index of the document, with the same results
+    - Run the policies of a check in parallel with App::fperlcritic::Worker, with the same results as Perl::Critic
