@@ -4,7 +4,7 @@ App::fperlcritic - Check Perl with Perl::Critic, faster, and with the same resul
 
 # VERSION
 
-version 0.002
+version 0.003
 
 # SYNOPSIS
 
@@ -38,6 +38,12 @@ The speedups so far:
 
     The policies of one check run in parallel, in workers that take the next
     policy from one queue.
+
+- [App::fperlcritic::Runner](https://metacpan.org/pod/App%3A%3Afperlcritic%3A%3ARunner)
+
+    The collectors of [Perl::Critic::Distribution](https://metacpan.org/pod/Perl%3A%3ACritic%3A%3ADistribution) run at the same time, in
+    child processes, so that a refresh takes about as long as its slowest
+    collector.
 
 # METHODS
 
