@@ -147,6 +147,7 @@ memoize
 memoized
 memoizes
 memoizing
+MCE
 MERCHANTABILITY
 MetaCPAN
 MiB
@@ -209,6 +210,8 @@ ScalarRef
 scp
 sftp
 SHA
+SIGKILL
+SIGSEGV
 Slurpy
 SMTP
 SRV
