@@ -170,6 +170,59 @@ subtest 'the refresh of Perl::Critic::Distribution' => sub {
     is( \@roots, [], 'one job has no refresh, since nothing forks' );
 };
 
+subtest 'a policy that fails' => sub {
+    my $failing = Test::MockModule->new( 'Fake::Policy::Fails', no_auto => 1 );
+    $failing->define( applies_to => sub { 'PPI::Document' } );
+    $failing->define( violates   => sub { return } );
+    @Fake::Policy::Fails::ISA = ('Perl::Critic::Policy');
+    my $broken = sub {
+        my $c = $critic->();
+        $c->add_policy( -policy => Fake::Policy::Fails->new );
+        return $c;
+    };
+
+    # An exception object with a stack trace that holds what Sereal cannot
+    # serialize, as some exceptions do.
+    my $exception = Test::MockModule->new( 'Fake::Exception', no_auto => 1 );
+    $exception->define( message => sub { "broken object\n" } );
+    {
+
+        package Fake::Exception;
+        use overload q{""} => sub { $_[0]->message }, fallback => 1;
+    }
+
+    my @cases = (
+        [ 'a string', sub { die "broken\n" }, qr/\Abroken$/xms ],
+        [
+            'an exception object',
+            sub {
+                die bless( { code => sub { } }, 'Fake::Exception' );
+            },
+            qr/\Abroken[ ]object$/xms
+        ],
+        [
+            'a plain object',
+            sub {
+                die bless( { code => sub { } }, 'Fake::Exception::Plain' );
+            },
+            qr/Fake::Exception::Plain/xs
+        ],
+    );
+    foreach my $case (@cases) {
+        my ( $name, $violates, $message ) = @$case;
+        $failing->redefine( violates => $violates );
+        like( dies { $broken->()->critique( \$fixture ) }, $message, "plain Perl::Critic dies with $name" );
+        foreach my $jobs ( 1, 3 ) {
+            my $worker = App::fperlcritic::Worker->new( critic => $broken->(), jobs => $jobs );
+            like( dies { $worker->critique( \$fixture ) }, $message, "with $jobs jobs, critique dies with $name" );
+        }
+    }
+
+    $failing->redefine( violates => sub { exit 0 } );
+    my $worker = App::fperlcritic::Worker->new( critic => $broken->(), jobs => 3 );
+    like( dies { $worker->critique( \$fixture ) }, qr/gave[ ]back[ ]nothing/xs, 'critique dies when the worker of a policy exits' );
+};
+
 subtest load_cache => sub {
     my @asked;
     my $distribution = Test::MockModule->new( 'Perl::Critic::Distribution', no_auto => 1 )->redefine(
