@@ -11,13 +11,15 @@ no autovivification;
 
 use re '/aa';
 
-use Cpanel::JSON::XS ();
-use IO::Pipe         ();
-use MCE              ();
-use MCE::Util        ();
-use POSIX            ();
-use Scalar::Util     ();
-use Time::HiRes      ();
+use Cpanel::JSON::XS      ();
+use IO::Pipe              ();
+use MCE                   ();
+use MCE::Util             ();
+use Sereal::Decoder 3.015 ();    ## no critic (ProhibitUnusedImports) -- MCE serializes with Sereal when it loads, and with Storable otherwise
+use Sereal::Encoder 3.015 ();    ## no critic (ProhibitUnusedImports) -- MCE serializes with Sereal when it loads, and with Storable otherwise
+use POSIX                 ();
+use Scalar::Util          ();
+use Time::HiRes           ();
 
 use Perl::Critic::Document  ();
 use Perl::Critic::Violation ();
