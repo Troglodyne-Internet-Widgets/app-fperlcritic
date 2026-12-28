@@ -11,20 +11,18 @@ no autovivification;
 
 use re '/aa';
 
-use Cpanel::JSON::XS      ();
-use IO::Pipe              ();
-use MCE                   ();
-use MCE::Util             ();
-use Sereal::Decoder 3.015 ();    ## no critic (ProhibitUnusedImports) -- MCE serializes with Sereal when it loads, and with Storable otherwise
-use Sereal::Encoder 3.015 ();    ## no critic (ProhibitUnusedImports) -- MCE serializes with Sereal when it loads, and with Storable otherwise
-use POSIX                 ();
-use Scalar::Util          ();
-use Time::HiRes           ();
+use Cpanel::JSON::XS ();
+use IO::Pipe         ();
+use MCE::Util        ();
+use POSIX            ();
+use Scalar::Util     ();
+use Time::HiRes      ();
 
 use Perl::Critic::Document  ();
 use Perl::Critic::Violation ();
 
 use App::fperlcritic::Index ();
+use App::fperlcritic::Queue ();
 
 =head1 SYNOPSIS
 
@@ -53,6 +51,14 @@ violations each annotation suppressed, which each worker records in its own
 copy of the document.  So each worker hands those violations back with its
 own, and that policy runs last, after the queue, in the process that called
 C<critique>.
+
+C<critique> dies when a policy dies, as plain Perl::Critic does.  With two
+jobs or more, it dies with the message of the policy as a string, also when
+the policy died with an object.  It also dies when a queued policy gives back
+nothing, as when its worker ends with C<exit> or a signal that MCE reports,
+such as SIGSEGV.  MCE 1.904 does not notice a worker that ends with
+C<POSIX::_exit> or SIGKILL, so C<critique> then waits forever.  Put a time
+limit on the process that runs the check, as an editor does.
 
 Before the workers fork, C<critique> brings the L<Perl::Critic::Distribution>
 of the file of the document up to date, if that module is loaded.  The
@@ -160,6 +166,7 @@ sub load_cache {
 # Check a source with the policies in parallel.
 # @param   source  Str|ScalarRef|InstanceOf["PPI::Document"]|InstanceOf["Perl::Critic::Document"]  what Perl::Critic->critique takes
 # @returns InstanceOf["Perl::Critic::Violation"]  each violation that Perl::Critic->critique gives for it, as a list
+# @throws  dies with the message of a policy that died, or when a queued policy gives back nothing
 # @example my @violations = $worker->critique('lib/Foo.pm');
 sub critique {
     my ( $self, $source ) = @_;
@@ -178,24 +185,19 @@ sub critique {
         my %saving;
         foreach my $at ( 0 .. $#$queue ) { $saving{$at} = -( $self->{cost}{ ref $queue->[$at] } // 0 ) }
         my @order = sort { $saving{$a} <=> $saving{$b} || $a <=> $b } 0 .. $#$queue;
-        my @suppressed;
-        MCE->new(
-            max_workers => $self->{jobs},
-            chunk_size  => 1,
-            input_data  => \@order,
-            posix_exit  => 1,
-            user_func   => sub {
-                my ( undef, $chunk ) = @_;
-                my @found = _critique( $queue->[ $chunk->[0] ], $doc );
-                MCE->gather( found => @found ) if @found;
-            },
-            user_end => sub { MCE->gather( suppressed => $doc->suppressed_violations ) },
-            gather   => sub {
-                my ( $kind, @found ) = @_;
-                push @{ $kind eq 'found' ? \@violations : \@suppressed }, @found;
-            },
-        )->run;
-        foreach my $violation (@suppressed) { $doc->add_suppressed_violation($violation) }
+        my ( $found, $suppressed ) = App::fperlcritic::Queue::run(
+            jobs => [
+                map {
+                    my $policy = $queue->[$_];
+                    sub { return [ _critique( $policy, $doc ) ] }
+                } @order
+            ],
+            workers => $self->{jobs},
+            nothing => "A policy gave back nothing\n",
+            at_end  => sub { return $doc->suppressed_violations },
+        );
+        @violations = map { @$_ } @$found;
+        foreach my $violation (@$suppressed) { $doc->add_suppressed_violation($violation) }
     }
     foreach my $policy (@$last) { push @violations, _critique( $policy, $doc ) }
     return $self->_finish( $doc, \@violations );

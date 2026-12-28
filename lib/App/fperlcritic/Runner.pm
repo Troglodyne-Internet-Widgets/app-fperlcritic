@@ -7,13 +7,13 @@ use 5.014;
 use strict;
 use warnings FATAL => 'all';
 
-use List::Util            ();
-use MCE                   ();
-use MCE::Util             ();
-use Sereal::Decoder 3.015 ();    ## no critic (ProhibitUnusedImports) -- MCE serializes with Sereal when it loads, and with Storable otherwise
-use Sereal::Encoder 3.015 ();    ## no critic (ProhibitUnusedImports) -- MCE serializes with Sereal when it loads, and with Storable otherwise
+use List::Util ();
+use MCE        ();
+use MCE::Util  ();
 
 use Perl::Critic::Distribution ();
+
+use App::fperlcritic::Queue ();
 
 =head1 SYNOPSIS
 
@@ -76,29 +76,12 @@ sub run {
         return \@results;
     }
 
-    my ( @results, %returned, @errors );
-    MCE->new(
-        max_workers => $workers,
-        chunk_size  => 1,
-        input_data  => [ 0 .. $#$jobs ],
-        posix_exit  => 1,
-        user_func   => sub {
-            my ( undef, $chunk ) = @_;
-            my $at     = $chunk->[0];
-            my $result = eval { scalar $jobs->[$at]->() };
-            MCE->gather( $at, $@ eq q{} ? ( result => $result ) : ( error => $@ ) );
-        },
-        gather => sub {
-            my ( $at, $kind, $value ) = @_;
-            $returned{$at} = 1;
-            if ( $kind eq 'error' ) { push @errors, $value }
-            else                    { $results[$at] = $value }
-        },
-    )->run;
-    die $errors[0]                                              if @errors;
-    die "A job that collects for a refresh gave back nothing\n" if keys %returned != @$jobs;
-    $#results = $#$jobs;
-    return \@results;
+    my ($results) = App::fperlcritic::Queue::run(
+        jobs    => $jobs,
+        workers => $workers,
+        nothing => "A job that collects for a refresh gave back nothing\n",
+    );
+    return $results;
 }
 
 1;
