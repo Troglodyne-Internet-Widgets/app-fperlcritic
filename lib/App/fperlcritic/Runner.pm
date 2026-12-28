@@ -7,9 +7,11 @@ use 5.014;
 use strict;
 use warnings FATAL => 'all';
 
-use List::Util ();
-use MCE        ();
-use MCE::Util  ();
+use List::Util            ();
+use MCE                   ();
+use MCE::Util             ();
+use Sereal::Decoder 3.015 ();    ## no critic (ProhibitUnusedImports) -- MCE serializes with Sereal when it loads, and with Storable otherwise
+use Sereal::Encoder 3.015 ();    ## no critic (ProhibitUnusedImports) -- MCE serializes with Sereal when it loads, and with Storable otherwise
 
 use Perl::Critic::Distribution ();
 
