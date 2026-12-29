@@ -7,11 +7,10 @@ use 5.014;
 use strict;
 use warnings FATAL => 'all';
 
-use List::Util            ();
-use MCE                   ();
-use MCE::Util             ();
-use Sereal::Decoder 3.015 ();    ## no critic (ProhibitUnusedImports) -- MCE serializes with Sereal when it loads, and with Storable otherwise
-use Sereal::Encoder 3.015 ();    ## no critic (ProhibitUnusedImports) -- MCE serializes with Sereal when it loads, and with Storable otherwise
+use List::Util ();
+use MCE::Util  ();
+
+use App::fperlcritic::Isolated ();    # loads MCE, and keeps the signal handlers of this process
 
 use Perl::Critic::Distribution ();
 
@@ -31,7 +30,9 @@ editor, that is one job for each collector, on the one parse of the file.
 This runner hands the jobs to the workers of L<MCE>, up to one for each CPU,
 from one queue: each worker takes the next job when it is free.  So the
 refresh takes about as long as its slowest collector, in place of the sum of
-them all.
+them all.  MCE runs in a process group of its own, as
+L<App::fperlcritic::Isolated> says, so that a signal to the process that
+calls C<run> stops no other process.
 
 The workers share the parse of the file with the parent, as a fork does.
 Build what the jobs share before the refresh, such as the index of
@@ -76,29 +77,34 @@ sub run {
         return \@results;
     }
 
-    my ( @results, %returned, @errors );
-    MCE->new(
-        max_workers => $workers,
-        chunk_size  => 1,
-        input_data  => [ 0 .. $#$jobs ],
-        posix_exit  => 1,
-        user_func   => sub {
-            my ( undef, $chunk ) = @_;
-            my $at     = $chunk->[0];
-            my $result = eval { scalar $jobs->[$at]->() };
-            MCE->gather( $at, $@ eq q{} ? ( result => $result ) : ( error => $@ ) );
-        },
-        gather => sub {
-            my ( $at, $kind, $value ) = @_;
-            $returned{$at} = 1;
-            if ( $kind eq 'error' ) { push @errors, $value }
-            else                    { $results[$at] = $value }
-        },
-    )->run;
-    die $errors[0]                                              if @errors;
-    die "A job that collects for a refresh gave back nothing\n" if keys %returned != @$jobs;
-    $#results = $#$jobs;
-    return \@results;
+    my ( $results, $returned, $errors ) = App::fperlcritic::Isolated::run(
+        sub {
+            my ( @results, %returned, @errors );
+            MCE->new(
+                max_workers => $workers,
+                chunk_size  => 1,
+                input_data  => [ 0 .. $#$jobs ],
+                posix_exit  => 1,
+                user_func   => sub {
+                    my ( undef, $chunk ) = @_;
+                    my $at     = $chunk->[0];
+                    my $result = eval { scalar $jobs->[$at]->() };
+                    MCE->gather( $at, $@ eq q{} ? ( result => $result ) : ( error => $@ ) );
+                },
+                gather => sub {
+                    my ( $at, $kind, $value ) = @_;
+                    $returned{$at} = 1;
+                    if ( $kind eq 'error' ) { push @errors, $value }
+                    else                    { $results[$at] = $value }
+                },
+            )->run;
+            return ( \@results, \%returned, \@errors );
+        }
+    );
+    die $errors->[0]                                            if @$errors;
+    die "A job that collects for a refresh gave back nothing\n" if keys %$returned != @$jobs;
+    $#$results = $#$jobs;
+    return $results;
 }
 
 1;
