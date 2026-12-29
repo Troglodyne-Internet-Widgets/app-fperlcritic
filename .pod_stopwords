@@ -208,10 +208,17 @@ runtime
 scaffolded
 ScalarRef
 scp
+Sereal
 sftp
 SHA
+SIGABRT
+SIGHUP
+SIGINT
 SIGKILL
+SIGPIPE
+SIGQUIT
 SIGSEGV
+SIGTERM
 Slurpy
 SMTP
 SRV
