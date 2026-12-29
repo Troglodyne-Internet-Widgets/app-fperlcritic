@@ -4,7 +4,7 @@ App::fperlcritic - Check Perl with Perl::Critic, faster, and with the same resul
 
 # VERSION
 
-version 0.004
+version 0.005
 
 # SYNOPSIS
 
