@@ -57,12 +57,49 @@ sees half of it.  Two processes that save at the same time can each lose the
 measurements of the other, which costs the order a little and nothing else.
 A file that cannot be read or written costs the same.
 
+=head2 How far to trust the figure
+
+The figure is good enough to put the expensive policies before the cheap
+ones, which is all that the queue asks of it.  It is not a forecast of what
+a check will take.  These are its limits:
+
+=over
+
+=item The weight is not measured.
+
+Each measurement moves the average a quarter of the way toward it, so the
+figure follows about the last four checks.  That weight is a common choice
+for exponential smoothing, and no test chose it.  A larger weight follows
+the file of the last check, which suits an editor that checks one file again
+and again.  A smaller weight averages over many files, which suits a check
+of a whole tree.  Which one gives the better order is an open question.
+
+=item A cost for each line is a coarse measure.
+
+A policy costs more for some lines than for others.  A file that is mostly
+POD and a file of dense code give one policy different costs for each line.
+These differences are probably larger than the noise from one check to the
+next, and the store keeps one figure for every file.
+
+=item The first check in a process costs more.
+
+A policy that loads a module the first time that it runs pays for the load
+in the check that measures it.  So a check in a new process records a
+figure that is too high.
+
+=back
+
+An error in the figure costs time only when it swaps two expensive policies
+in the queue.  Then the check takes longer, and it still gives the same
+violations.
+
 =cut
 
 # What the file holds.  A file of another format is read as empty.
 Readonly::Scalar my $FORMAT => 1;
 
-# How far one measurement moves the average: a quarter of the way.
+# How far one measurement moves the average: a quarter of the way.  No test
+# chose it, as "How far to trust the figure" in the POD says.
 Readonly::Scalar my $WEIGHT => 0.25;
 
 # A store of costs, read from its file.
