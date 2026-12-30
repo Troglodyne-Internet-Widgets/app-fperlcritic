@@ -4,7 +4,7 @@ App::fperlcritic - Check Perl with Perl::Critic, faster, and with the same resul
 
 # VERSION
 
-version 0.005
+version 0.006
 
 # SYNOPSIS
 
@@ -37,7 +37,8 @@ The speedups so far:
 - [App::fperlcritic::Worker](https://metacpan.org/pod/App%3A%3Afperlcritic%3A%3AWorker)
 
     The policies of one check run in parallel, in workers that take the next
-    policy from one queue.
+    policy from one queue.  The queue starts with the most expensive policy, by
+    the costs of earlier checks that [App::fperlcritic::Cost](https://metacpan.org/pod/App%3A%3Afperlcritic%3A%3ACost) keeps on disk.
 
 - [App::fperlcritic::Runner](https://metacpan.org/pod/App%3A%3Afperlcritic%3A%3ARunner)
 
