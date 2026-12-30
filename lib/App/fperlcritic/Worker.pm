@@ -22,9 +22,9 @@ use Time::HiRes      ();
 use Perl::Critic::Document  ();
 use Perl::Critic::Violation ();
 
-use App::fperlcritic::Cost     ();
-use App::fperlcritic::Index    ();
-use App::fperlcritic::Isolated ();    # loads MCE, and keeps the signal handlers of this process
+use App::fperlcritic::Cost  ();
+use App::fperlcritic::Index ();
+use App::fperlcritic::Queue ();
 
 =head1 SYNOPSIS
 
@@ -55,6 +55,14 @@ violations each annotation suppressed, which each worker records in its own
 copy of the document.  So each worker hands those violations back with its
 own, and that policy runs last, after the queue, in the process that called
 C<critique>.
+
+C<critique> dies when a policy dies, as plain Perl::Critic does.  With two
+jobs or more, it dies with the message of the policy as a string, also when
+the policy died with an object.  It also dies when a queued policy gives back
+nothing, as when its worker ends with C<exit> or a signal that MCE reports,
+such as SIGSEGV.  MCE 1.904 does not notice a worker that ends with
+C<POSIX::_exit> or SIGKILL, so C<critique> then waits forever.  Put a time
+limit on the process that runs the check, as an editor does.
 
 Before the workers fork, C<critique> brings the L<Perl::Critic::Distribution>
 of the file of the document up to date, if that module is loaded.  The
@@ -181,6 +189,7 @@ sub load_cache {
 # Check a source with the policies in parallel.
 # @param   source  Str|ScalarRef|InstanceOf["PPI::Document"]|InstanceOf["Perl::Critic::Document"]  what Perl::Critic->critique takes
 # @returns InstanceOf["Perl::Critic::Violation"]  each violation that Perl::Critic->critique gives for it, as a list
+# @throws  dies with the message of a policy that died, or when a queued policy gives back nothing
 # @example my @violations = $worker->critique('lib/Foo.pm');
 sub critique {
     my ( $self, $source ) = @_;
@@ -193,37 +202,25 @@ sub critique {
     }
     else {
         $self->_refresh_distribution( $doc, $queue );
-        my ( $found, $suppressed, $measured ) = App::fperlcritic::Isolated::run(
-            sub {
-                my ( @found, @suppressed, %measured );
-                MCE->new(
-                    max_workers => $self->{jobs},
-                    chunk_size  => 1,
-                    input_data  => [ $self->_order($queue) ],
-                    posix_exit  => 1,
-                    user_func   => sub {
-                        my ( undef, $chunk ) = @_;
+        my ( $results, $suppressed ) = App::fperlcritic::Queue::run(
+            jobs => [
+                map {
+                    my $policy = $queue->[$_];
+                    sub {
                         my %took;
-                        my @of_policy = _timed( $queue->[ $chunk->[0] ], $doc, \%took );
-                        MCE->gather( cost  => %took );
-                        MCE->gather( found => @of_policy ) if @of_policy;
-                    },
-                    user_end => sub { MCE->gather( suppressed => $doc->suppressed_violations ) },
-                    gather   => sub {
-                        my ( $kind, @gathered ) = @_;
-                        if ( $kind eq 'cost' ) {
-                            my %took = @gathered;
-                            @measured{ keys %took } = values %took;
-                            return;
-                        }
-                        push @{ $kind eq 'found' ? \@found : \@suppressed }, @gathered;
-                    },
-                )->run;
-                return ( \@found, \@suppressed, \%measured );
-            }
+                        my @found = _timed( $policy, $doc, \%took );
+                        return { found => \@found, took => \%took };
+                    }
+                } $self->_order($queue)
+            ],
+            workers => $self->{jobs},
+            nothing => "A policy gave back nothing\n",
+            at_end  => sub { return $doc->suppressed_violations },
         );
-        push @violations, @$found;
-        %cost = %$measured;
+        foreach my $result (@$results) {
+            push @violations, @{ $result->{found} };
+            %cost = ( %cost, %{ $result->{took} } );
+        }
         foreach my $violation (@$suppressed) { $doc->add_suppressed_violation($violation) }
     }
     foreach my $policy (@$last) { push @violations, _timed( $policy, $doc, \%cost ) }
