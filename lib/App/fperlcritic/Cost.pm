@@ -21,7 +21,8 @@ use IO::Compress::Gzip     ();
 use IO::Uncompress::Gunzip ();
 use Readonly               ();
 use Scalar::Util           ();
-use Time::HiRes            ();
+
+use App::fperlcritic ();
 
 =head1 SYNOPSIS
 
@@ -192,14 +193,13 @@ sub save {
     return 1;
 }
 
-# The inode, the modification time and the size of the file, which change
-# when another process saves it, or undef when there is no file.  A save
-# replaces the file, so it has a new inode even in the same second.
+# The stamp of the file, which changes when another process saves it, or
+# undef when there is no file.  A save replaces the file, so it has a new
+# inode even in the same second.
 sub _stamp {
     my ($self) = @_;
     return if !defined $self->{file};
-    my @stat = Time::HiRes::stat( $self->{file} ) or return;
-    return join q{/}, @stat[ 1, 9, 7 ];
+    return App::fperlcritic::stamp( $self->{file} );
 }
 
 # The policies in the file, or undef when there is no file that this version

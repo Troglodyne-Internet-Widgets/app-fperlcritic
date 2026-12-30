@@ -46,6 +46,12 @@ The speedups so far:
     child processes, so that a refresh takes about as long as its slowest
     collector.
 
+- [App::fperlcritic::Server](https://metacpan.org/pod/App%3A%3Afperlcritic%3A%3AServer)
+
+    `fperlcritic-server` keeps Perl::Critic and the policies of each profile
+    loaded, and answers each check from a child that it forked before the check
+    came.  So a check pays for no new process and no load of the policies.
+
 # METHODS
 
 ## install
@@ -56,6 +62,20 @@ Returns Bool, true.
 
 ```
 App::fperlcritic->install;
+```
+
+## stamp(path)
+
+The inode, the modification time and the size of a file, which change when the file is written or replaced.
+
+- path
+
+    Str - the file
+
+Returns Maybe\[Str\], the three, or undef when the file is not there.
+
+```perl
+my $stamp = App::fperlcritic::stamp('lib/Foo.pm');
 ```
 
 # BUGS

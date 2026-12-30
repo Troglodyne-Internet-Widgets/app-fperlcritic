@@ -7,6 +7,8 @@ use 5.014;
 use strict;
 use warnings FATAL => 'all';
 
+use Time::HiRes ();
+
 use App::fperlcritic::Index  ();
 use App::fperlcritic::Runner ();
 
@@ -50,6 +52,12 @@ The collectors of L<Perl::Critic::Distribution> run at the same time, in
 child processes, so that a refresh takes about as long as its slowest
 collector.
 
+=item L<App::fperlcritic::Server>
+
+F<fperlcritic-server> keeps Perl::Critic and the policies of each profile
+loaded, and answers each check from a child that it forked before the check
+came.  So a check pays for no new process and no load of the policies.
+
 =back
 
 =cut
@@ -61,6 +69,17 @@ collector.
 sub install {
     App::fperlcritic::Runner->install;
     return App::fperlcritic::Index->install;
+}
+
+# The inode, the modification time and the size of a file, which change when
+# the file is written or replaced.
+# @param   path  Str  the file
+# @returns Maybe[Str]  the three, or undef when the file is not there
+# @example my $stamp = App::fperlcritic::stamp('lib/Foo.pm');
+sub stamp {
+    my ($path) = @_;
+    my @stat = Time::HiRes::stat($path) or return;
+    return join q{/}, @stat[ 1, 9, 7 ];
 }
 
 1;
