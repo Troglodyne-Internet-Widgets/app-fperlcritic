@@ -41,7 +41,8 @@ place of a walk of its tree.
 =item L<App::fperlcritic::Worker>
 
 The policies of one check run in parallel, in workers that take the next
-policy from one queue.
+policy from one queue.  The queue starts with the most expensive policy, by
+the costs of earlier checks that L<App::fperlcritic::Cost> keeps on disk.
 
 =item L<App::fperlcritic::Runner>
 

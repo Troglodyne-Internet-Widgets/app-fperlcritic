@@ -29,7 +29,12 @@ use Test::MockModule           ();
 use List::Util                 ();
 use Perl::Critic::Distribution ();    ## no critic (ProhibitUnusedImports) -- loaded for the worker to find, and for the mock to redefine
 
+use App::fperlcritic::Cost ();
 use App::fperlcritic::Worker;
+
+# A worker saves the costs that it measures, by default in this directory.
+my $cache = File::Temp->newdir;
+local $ENV{XDG_CACHE_HOME} = "$cache";
 
 my $profile = <<'INI';
 only = 1
@@ -192,6 +197,50 @@ subtest load_cache => sub {
 
     $loading->unmock('load_cache');
     ok( !$worker->load_cache('/bogus/lib/Foo.pm'), 'nor does a Distribution that has no load_cache' );
+};
+
+subtest 'the costs of the policies' => sub {
+    my @classes  = sort map { ref } $critic->()->policies;
+    my $measured = sub {
+        my ($store) = @_;
+        my @with;
+        foreach my $class (@classes) { push @with, $class if defined $store->per_line($class) }
+        return \@with;
+    };
+
+    foreach my $jobs ( 1, 3 ) {
+        my $file   = "$cache/critique-$jobs.json.gz";
+        my $worker = App::fperlcritic::Worker->new( critic => $critic->(), jobs => $jobs, cost => App::fperlcritic::Cost->new( file => $file ) );
+        $worker->critique( \$fixture );
+        my $saved = App::fperlcritic::Cost->new( file => $file );
+        is( $measured->($saved), \@classes, "with $jobs jobs, critique saves a cost for each policy, those after the queue too" );
+    }
+
+    my $file = "$cache/warm.json.gz";
+    App::fperlcritic::Worker->new( critic => $critic->(), cost => App::fperlcritic::Cost->new( file => $file ) )->warm( \$fixture );
+    my $saved = App::fperlcritic::Cost->new( file => $file );
+    is( $measured->($saved), \@classes, 'warm saves a cost for each policy' );
+
+    ok( App::fperlcritic::Worker->new( critic => $critic->() )->cost->isa('App::fperlcritic::Cost'), 'a worker has a store when it is given none' );
+    is( App::fperlcritic::Worker->new( critic => $critic->() )->cost->{file}, App::fperlcritic::Cost->default_file, 'in the default file' );
+};
+
+subtest 'the order of the queue' => sub {
+    my $store = App::fperlcritic::Cost->new( file => undef );
+    $store->record( 10, { 'Fake::Order::Cheap' => 0.1, 'Fake::Order::Costly' => 5, 'Fake::Order::Middle' => 1, 'Fake::Order::Twin' => 1 } );
+    my $worker = App::fperlcritic::Worker->new( critic => $critic->(), cost => $store );
+    my @queue  = map { bless {}, "Fake::Order::$_" } qw( Cheap Twin Unknown Costly Middle Other );
+    my @order  = map { ref( $queue[$_] ) =~ s/\AFake::Order:://rxs } $worker->_order( \@queue );
+    is( \@order, [qw( Unknown Other Costly Twin Middle Cheap )], 'the policies with no cost first, then the most expensive first, and ties in the order of the profile' );
+
+    my $file  = "$cache/order.json.gz";
+    my $other = App::fperlcritic::Cost->new( file => $file );
+    my $read  = App::fperlcritic::Worker->new( critic => $critic->(), cost => App::fperlcritic::Cost->new( file => $file ) );
+    $other->record( 10, { 'Fake::Order::Cheap' => 0.1, 'Fake::Order::Costly' => 5 } );
+    $other->save;
+    my @two = @queue[ 0, 3 ];
+    @order = map { ref( $two[$_] ) =~ s/\AFake::Order:://rxs } $read->_order( \@two );
+    is( \@order, [qw( Costly Cheap )], 'by what another process saved after the worker read the store' );
 };
 
 subtest 'the configuration' => sub {
