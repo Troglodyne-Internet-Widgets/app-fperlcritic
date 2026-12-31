@@ -57,8 +57,8 @@ source on standard input, or a path that does not exist,
 
 =item *
 
-a server that does not listen, that cannot read a profile or parse a file, or
-that answers with an error.
+a server that does not listen, that cannot read a profile or parse a file,
+that answers with an error, or that does not answer in time.
 
 =back
 
@@ -69,6 +69,8 @@ whole report, and nothing is printed twice.
 C<FPERLCRITIC_SOCKET> in the environment names the socket of the server.
 Without it, the socket is the one that
 L<App::fperlcritic::Client/default_socket> names.
+C<FPERLCRITIC_TIMEOUT> names how many seconds the server has to answer for
+one file, as L<App::fperlcritic::Client/new> says.
 
 =cut
 

@@ -28,6 +28,7 @@ use File::Slurper::Temp ();
 use File::Temp          ();
 use IO::Socket::UNIX    ();
 use POSIX               ();
+use Time::HiRes         ();
 
 use App::fperlcritic::Client;
 
@@ -38,8 +39,9 @@ my $dir = File::Temp->newdir;
 my $ACCEPT_WAIT = 10;
 
 # Start a fake server that answers one connection for each answer, with the
-# line, or with nothing when the answer is undef.  Returns the path of its
-# socket and its pid.
+# line, or with nothing when the answer is undef.  When the answer is the
+# string 'hold', it sends nothing and holds the connection until the client
+# closes it.  Returns the path of its socket and its pid.
 sub fake_server {
     my (@answers) = @_;
     my $path = "$dir/fake.sock";
@@ -53,6 +55,10 @@ sub fake_server {
             my $header = Cpanel::JSON::XS->new->decode($line);
             $client->read( my $source, $header->{bytes} ) if $header->{bytes};
             File::Slurper::Temp::write_binary( "$dir/request.json", Cpanel::JSON::XS->new->canonical->encode( { header => $header, source => $source // q{} } ) );
+            if ( ( $answer // q{} ) eq 'hold' ) {
+                1 while defined $client->getline;
+                next;
+            }
             $client->syswrite("$answer\n") if defined $answer;
         }
         POSIX::_exit(0);
@@ -78,6 +84,16 @@ subtest new => sub {
     local $ENV{FPERLCRITIC_SOCKET} = '/bogus/env.sock';
     is( App::fperlcritic::Client->new->path,                                '/bogus/env.sock',   'or to the one that FPERLCRITIC_SOCKET names' );
     is( App::fperlcritic::Client->new( path => '/bogus/given.sock' )->path, '/bogus/given.sock', 'and the one that it is given comes first' );
+
+    local $ENV{FPERLCRITIC_TIMEOUT} = undef;
+    is( App::fperlcritic::Client->new->timeout,                   60,  'the server has 60 seconds by default' );
+    is( App::fperlcritic::Client->new( timeout => 0.5 )->timeout, 0.5, 'or the seconds that the client is given' );
+    local $ENV{FPERLCRITIC_TIMEOUT} = 7;
+    is( App::fperlcritic::Client->new->timeout,                   7,   'or the seconds that FPERLCRITIC_TIMEOUT names' );
+    is( App::fperlcritic::Client->new( timeout => 0.5 )->timeout, 0.5, 'and the seconds that it is given come first' );
+    foreach my $bad ( 0, -1, 'soon', q{} ) {
+        like( dies { App::fperlcritic::Client->new( timeout => $bad ) }, qr/must[ ]be[ ]a[ ]number[ ]of[ ]seconds[ ]greater[ ]than[ ]0/xs, "and a timeout of '$bad' dies" );
+    }
 };
 
 subtest profile => sub {
@@ -138,6 +154,28 @@ subtest 'the ways that a call dies' => sub {
         like( dies { App::fperlcritic::Client->new( path => $path )->critique( source => q{} ) }, $error, "and with $error" );
         waitpid $pid, 0;
     }
+
+    # A client that ignores its timeout dies here, and does not hang the test.
+    local $SIG{ALRM} = sub { die "The client hung past its timeout\n" };
+    Time::HiRes::alarm($ACCEPT_WAIT);
+
+    my ( $path, $pid ) = fake_server('hold');
+    like(
+        dies { App::fperlcritic::Client->new( path => $path, timeout => 0.5 )->critique( source => q{} ) },
+        qr/did[ ]not[ ]answer[ ]within[ ]0[.]5[ ]seconds/xs,
+        'and with a server that takes the request and never answers'
+    );
+    is( waitpid( $pid, 0 ), $pid, 'after which the client closed the connection, which cancels the check' );
+
+    my $deaf   = "$dir/deaf.sock";
+    my $listen = IO::Socket::UNIX->new( Local => $deaf, Listen => 1 ) or die "Cannot listen on $deaf: $!";
+    ok( $listen->opened, 'a server listens, and never accepts' );
+    like(
+        dies { App::fperlcritic::Client->new( path => $deaf, timeout => 0.5 )->critique( source => 'x' x 4_194_304 ) },
+        qr/did[ ]not[ ]answer[ ]within[ ]0[.]5[ ]seconds/xs,
+        'and with a server that never takes a source bigger than the buffer of the socket'
+    );
+    Time::HiRes::alarm(0);
 };
 
 done_testing;
