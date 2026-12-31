@@ -24,6 +24,6 @@ checks:
     overrides:
       AutoPrereqs:
         # The test of warm writes FperlcriticWarmProbe into a temporary @INC and
-        # loads it, and the tests load FperlcriticTestServer from t/lib, so
-        # neither is a prerequisite.
-        skip: ^Fperlcritic(?:WarmProbe|TestServer)$
+        # loads it, and the tests load FperlcriticTestServer and FperlcriticPoll
+        # from t/lib, so none of them is a prerequisite.
+        skip: ^Fperlcritic(?:WarmProbe|TestServer|Poll)$
