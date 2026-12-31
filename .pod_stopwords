@@ -101,6 +101,7 @@ filesystem
 filetest
 formatter
 formatters
+fperlcritic
 FQDN
 GiB
 GlobRef
@@ -122,6 +123,7 @@ HTTPS
 IMAP
 INI
 init
+inode
 InstanceOf
 IPs
 IPv
@@ -279,6 +281,7 @@ unlinking
 unlinks
 URI
 URIs
+UTF
 UUID
 validator
 vhost
