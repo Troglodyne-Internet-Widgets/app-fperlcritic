@@ -13,8 +13,13 @@ use re '/aa';
 
 use Cpanel::JSON::XS ();
 use Cwd              ();
+use Errno            ();
 use File::Spec       ();
+use IO::Select       ();
 use IO::Socket::UNIX ();
+use Readonly         ();
+use Scalar::Util     ();
+use Time::HiRes      ();
 
 =head1 SYNOPSIS
 
@@ -35,9 +40,9 @@ This module loads no part of Perl::Critic, so a program that uses it starts
 in a few milliseconds.  Each call connects to the server, sends one request,
 and reads the answer, as L<App::fperlcritic::Server/THE PROTOCOL> says.
 
-A call dies when no server listens, or when the server answers with an
-error.  The caller can then check in its own process, with Perl::Critic, as
-L<App::fperlcritic::Command> does.
+A call dies when no server listens, when the server answers with an error,
+or when the server does not answer in time.  The caller can then check in
+its own process, with Perl::Critic, as L<App::fperlcritic::Command> does.
 
 The server has its own environment and its own home directory.  So the
 client finds the profile in its own, with C<profile>, and names it in each
@@ -45,6 +50,12 @@ request.  Otherwise the server finds the profile that C<PERLCRITIC> names in
 the environment of the server.
 
 =cut
+
+# How many seconds the server has to answer a request, by default.
+Readonly::Scalar my $DEFAULT_TIMEOUT => 60;
+
+# How many bytes of an answer the client reads at a time.
+Readonly::Scalar my $READ_SIZE => 65_536;
 
 # Where the socket of the server is by default.
 # @returns Maybe[Str]  F<$XDG_RUNTIME_DIR/fperlcritic.sock>, or undef when C<XDG_RUNTIME_DIR> is not set
@@ -55,13 +66,25 @@ sub default_socket {
 }
 
 # A client of the server at a socket.
-# @param   path  Maybe[Str]  the path of the socket, by default C<FPERLCRITIC_SOCKET> from the environment, or C<default_socket>
+# @param   path     Maybe[Str]  the path of the socket, by default C<FPERLCRITIC_SOCKET> from the environment, or C<default_socket>
+# @param   timeout  Maybe[Num]  how many seconds the server has to take a request and answer it, by default C<FPERLCRITIC_TIMEOUT> from the environment, or 60
 # @returns App::fperlcritic::Client  the client
-# @example my $client = App::fperlcritic::Client->new( path => '/bogus/fperlcritic.sock' );
+# @throws  dies when the timeout is not a number greater than 0
+# @example my $client = App::fperlcritic::Client->new( path => '/bogus/fperlcritic.sock', timeout => 5 );
 sub new {
     my ( $class, %opts ) = @_;
-    my $path = $opts{path} // $ENV{FPERLCRITIC_SOCKET} // $class->default_socket;
-    return bless { path => $path }, $class;
+    my $path    = $opts{path}    // $ENV{FPERLCRITIC_SOCKET}  // $class->default_socket;
+    my $timeout = $opts{timeout} // $ENV{FPERLCRITIC_TIMEOUT} // $DEFAULT_TIMEOUT;
+    die "The timeout of fperlcritic-server must be a number of seconds greater than 0, not '$timeout'\n" if !Scalar::Util::looks_like_number($timeout) || $timeout <= 0;
+    return bless { path => $path, timeout => $timeout }, $class;
+}
+
+# How many seconds the server has to take a request and answer it.
+# @returns Num  the seconds
+# @example my $seconds = $client->timeout;
+sub timeout {
+    my ($self) = @_;
+    return $self->{timeout};
 }
 
 # The path of the socket that the client connects to.
@@ -98,7 +121,7 @@ sub profile {
 # @param   format  Maybe[Str]  the format of each violation in the output
 # @param   several_files  Maybe[Bool]  true when the caller checks more than one file
 # @returns HashRef  the answer of the server, of type result
-# @throws  dies when no server listens, or when the server answers with an error
+# @throws  dies when no server listens, when the server answers with an error, or when it does not answer in time
 # @example my $reply = $client->critique( source => $bytes, file => 'lib/Foo.pm' );
 sub critique {
     my ( $self, %opts ) = @_;
@@ -112,7 +135,7 @@ sub critique {
 # @param   paths  ArrayRef[Str]  files and directories, relative to the directory
 # @param   cwd    Maybe[Str]  the directory, by default the current directory
 # @returns ArrayRef[Str]  each path that is not a directory, and the Perl files under each directory
-# @throws  dies when no server listens, or when the server answers with an error
+# @throws  dies when no server listens, when the server answers with an error, or when it does not answer in time
 # @example my $files = $client->perl_files( paths => [ 'lib', 'bin/foo' ] );
 sub perl_files {
     my ( $self, %opts ) = @_;
@@ -129,7 +152,7 @@ sub _ask {
     local $SIG{PIPE} = 'IGNORE';
     my $json  = Cpanel::JSON::XS->new->canonical;
     my $bytes = $json->encode($request) . "\n" . $source;
-    my $line  = _answer( $path, $bytes ) // _answer( $path, $bytes ) // die "fperlcritic-server at $path closed with no answer\n";
+    my $line  = $self->_answer($bytes) // $self->_answer($bytes) // die "fperlcritic-server at $path closed with no answer\n";
     my $reply = $json->decode($line);
     die "fperlcritic-server at $path did not answer with an object\n"                                         if ref $reply ne 'HASH';
     die "fperlcritic-server at $path answered with an error: " . ( $reply->{message} // 'no message' ) . "\n" if ( $reply->{type} // q{} ) ne $type;
@@ -141,10 +164,44 @@ sub _ask {
 # writing, because the server cancels a check at the end of the input from
 # the client.
 sub _answer {
-    my ( $path, $bytes ) = @_;
-    my $sock = IO::Socket::UNIX->new( Peer => $path ) or die "No fperlcritic-server listens on $path: $!\n";
-    $sock->print($bytes) or return;
-    return $sock->getline;
+    my ( $self, $bytes ) = @_;
+    my $sock = IO::Socket::UNIX->new( Peer => $self->path ) or die "No fperlcritic-server listens on " . $self->path . ": $!\n";
+    return $self->_exchange( $sock, $bytes );
+}
+
+# Send the bytes of a request on a socket, and read the line of the answer,
+# or undef when the server closes first.  One deadline covers the whole
+# exchange, because a server can accept a connection and never answer.  The
+# client then dies, and the socket closes, which cancels the check.
+sub _exchange {
+    my ( $self, $sock, $bytes ) = @_;
+    my $late     = "fperlcritic-server at " . $self->path . " did not answer within " . $self->timeout . " seconds\n";
+    my $deadline = Time::HiRes::time() + $self->timeout;
+    my $left     = sub {
+        my $seconds = $deadline - Time::HiRes::time();
+        die $late if $seconds <= 0;
+        return $seconds;
+    };
+
+    # A blocking syswrite waits until it sent every byte, past any deadline.
+    $sock->blocking(0);
+    my $select = IO::Select->new($sock);
+    while ( $bytes ne q{} ) {
+        $select->can_write( $left->() ) or die $late;
+        my $sent = $sock->syswrite($bytes);
+        next   if !defined $sent && $! == Errno::EAGAIN();
+        return if !$sent;
+        substr $bytes, 0, $sent, q{};
+    }
+    my $answer = q{};
+    my $newline;
+    while ( ( $newline = index $answer, "\n" ) < 0 ) {
+        $select->can_read( $left->() ) or die $late;
+        my $got = $sock->sysread( $answer, $READ_SIZE, length $answer );
+        next   if !defined $got && $! == Errno::EAGAIN();
+        return if !$got;
+    }
+    return substr $answer, 0, $newline + 1;
 }
 
 1;
