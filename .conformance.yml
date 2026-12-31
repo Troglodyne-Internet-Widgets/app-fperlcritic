@@ -23,6 +23,7 @@ checks:
   DistIni:
     overrides:
       AutoPrereqs:
-        # The test of warm writes this module into a temporary @INC and loads
-        # it, so it is no prerequisite.
-        skip: ^FperlcriticWarmProbe$
+        # The test of warm writes FperlcriticWarmProbe into a temporary @INC and
+        # loads it, and the tests load FperlcriticTestServer from t/lib, so
+        # neither is a prerequisite.
+        skip: ^Fperlcritic(?:WarmProbe|TestServer)$

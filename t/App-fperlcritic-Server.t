@@ -14,9 +14,8 @@ t/App-fperlcritic-Server.t - the server against plain Perl::Critic
 
 The contract of the server is that its answer to a request gives what
 C<< Perl::Critic->critique >> gives for the same source and options, and that
-it answers no other user.  The parts of this test that start a server run it on a Unix
-socket in a temporary directory, as C<start_server> would, by setting
-C<SERVER_STARTER_PORT> to the descriptor of that socket.
+it answers no other user.  The parts of this test that start a server run it
+with F<t/lib/FperlcriticTestServer.pm>, as C<start_server> would.
 
 A policy of this test sleeps, so that a client can cancel a check while it
 runs.  Perl::Critic finds its policies when it loads, so the policy is
@@ -58,13 +57,19 @@ PERL
 
 use Test2::V1 -i;
 use Test2::Plugin::NoWarnings;
-use Cpanel::JSON::XS ();
-use IO::Socket::UNIX ();
-use List::Util       ();
-use POSIX            ();
-use Perl::Critic     ();
-use Test::MockModule ();
-use Time::HiRes      ();
+use Cpanel::JSON::XS    ();
+use Cwd                 ();
+use IO::Socket::UNIX    ();
+use List::Util          ();
+use POSIX               ();
+use Perl::Critic        ();
+use Perl::Critic::Utils ();
+use Term::ANSIColor     ();
+use Test::MockModule    ();
+use Time::HiRes         ();
+
+use FindBin::libs;
+use FperlcriticTestServer ();
 
 use App::fperlcritic::Server;
 
@@ -107,13 +112,6 @@ my $object = sub {
     return $server;
 };
 
-subtest default_socket => sub {
-    local $ENV{XDG_RUNTIME_DIR} = '/bogus/run';
-    is( App::fperlcritic::Server->default_socket, '/bogus/run/fperlcritic.sock', 'the socket is in XDG_RUNTIME_DIR' );
-    local $ENV{XDG_RUNTIME_DIR} = undef;
-    is( App::fperlcritic::Server->default_socket, undef, 'and there is none without it' );
-};
-
 subtest default_values => sub {
     my $values = App::fperlcritic::Server->default_values;
     is( $values->{max_requests},        1,      'a child serves one request, so no policy keeps what it learned' );
@@ -151,12 +149,55 @@ subtest _check_request => sub {
         [ +{ %good, format => {} },                     qr/format[ ]must/xs ],
         [ +{ %good, critic => [] },                     qr/critic[ ]must/xs ],
         [ +{ %good, critic => { -allow_unsafe => 1 } }, qr/does[ ]not[ ]take[ ]the[ ]option[ ]-allow_unsafe/xs ],
+        [ +{ %good, color  => {} },                     qr/color[ ]must/xs ],
     );
+    my %files = ( type => 'files', cwd => "$work", paths => [ 'lib', 'bin/foo' ] );
+    push @bad,
+      [ +{ %files, cwd   => 'relative' }, qr/cwd[ ]must/xs ],
+      [ +{ %files, paths => 'lib' },      qr/paths[ ]must/xs ],
+      [ +{ %files, paths => [undef] }, qr/paths[ ]must/xs ],
+      [ +{ %files, paths => [ ['lib'] ] }, qr/paths[ ]must/xs ],
+      [ +{ %files, bytes => 3 }, qr/has[ ]no[ ]source/xs ];
+
     foreach my $case (@bad) {
         my ( $request, $error ) = @$case;
         like( dies { App::fperlcritic::Server::_check_request($request) }, $error, "a request is refused with $error" );
     }
     ok( App::fperlcritic::Server::_check_request( { %good, bytes => 16_777_216, critic => { -profile => 'x', -severity => 3 } } ), 'up to 16 MiB, with options of Perl::Critic' );
+    ok( App::fperlcritic::Server::_check_request( { %good, color => Cpanel::JSON::XS::true() } ),                                  'a color of true or false is taken' );
+    ok( App::fperlcritic::Server::_check_request( {%files} ),                                                                      'a request of type files with a list of paths is taken' );
+    ok( App::fperlcritic::Server::_check_request( { %files, bytes => 0 } ),                                                        'with no bytes of source' );
+};
+
+subtest _perl_files => sub {
+    my $tree = File::Temp->newdir;
+    File::Path::make_path( "$tree/lib/Foo", "$tree/bin" );
+    File::Slurper::Temp::write_text( "$tree/lib/Foo.pm",     "1;\n" );
+    File::Slurper::Temp::write_text( "$tree/lib/Foo/Bar.pm", "1;\n" );
+    File::Slurper::Temp::write_text( "$tree/lib/notes.txt",  "text\n" );
+    File::Slurper::Temp::write_text( "$tree/bin/foo",        "#!/usr/bin/perl\n1;\n" );
+    my $back  = Cwd::getcwd();
+    my $reply = App::fperlcritic::Server::_perl_files( { cwd => "$tree", paths => [ 'lib', 'bin/foo' ] } );
+    my @plain = do { chdir "$tree" or die "chdir: $!"; ( Perl::Critic::Utils::all_perl_files('lib'), 'bin/foo' ) };
+    chdir $back or die "chdir: $!";
+    is( $reply, { type => 'files', files => \@plain }, 'the Perl files of a directory, as perlcritic finds them, in its order, and each file as it is' );
+};
+
+subtest _format => sub {
+    my $default = Perl::Critic->new( -profile => "$work/critic.ini" );
+    is( App::fperlcritic::Server::_format( $default, 0 ), Perl::Critic::Utils::verbosity_to_format(4), 'the default verbosity for one file' );
+    is( App::fperlcritic::Server::_format( $default, 1 ), Perl::Critic::Utils::verbosity_to_format(5), 'with the name of the file for several, as perlcritic gives it' );
+    my $eight = Perl::Critic->new( -profile => "$work/critic.ini", -verbose => 8 );
+    is( App::fperlcritic::Server::_format( $eight, 1 ), Perl::Critic::Utils::verbosity_to_format(8), 'and the verbosity of the profile when it is not the default' );
+};
+
+subtest _colored => sub {
+    my $critic = Perl::Critic->new( -profile => "$work/critic.ini", '-color-severity-highest' => 'bold red', '-color-severity-low' => q{} );
+    Perl::Critic::Violation::set_format("%m\n");
+    my %by_severity;
+    foreach my $violation ( $critic->critique( \$fixture ) ) { $by_severity{ $violation->severity } = $violation }
+    is( App::fperlcritic::Server::_colored( $by_severity{5}, $critic->config ), Term::ANSIColor::colored( 'Expression form of "eval"', 'bold red' ) . "\n", 'a violation in the color of its severity, with the newline after the color ends' );
+    is( App::fperlcritic::Server::_colored( $by_severity{2}, $critic->config ), "$by_severity{2}",                                                          'and as it is when its severity has no color' );
 };
 
 subtest _key => sub {
@@ -187,6 +228,34 @@ subtest _from_this_user => sub {
         my $other = Test::MockModule->new('IO::Socket')->redefine( getsockopt => sub { return pack 'lll', 1, $< + 1, 1 } );
         ok( !$object->()->_from_this_user($one), 'a client of another user is not' );
     }
+};
+
+subtest process_request => sub {
+    my ( $near, $far ) = IO::Socket::UNIX->socketpair( Socket::AF_UNIX(), Socket::SOCK_STREAM(), Socket::PF_UNSPEC() ) or die "socketpair: $!";
+    my $server = $object->();
+    $server->{server}{client} = $near;
+    my $mock = Test::MockModule->new('App::fperlcritic::Server');
+    $mock->redefine( _from_this_user => sub { return 1 } );
+    $mock->redefine( _request        => sub { return { type => 'critique' } } );
+    $mock->redefine(
+        _critique => sub {
+            my @answer = App::fperlcritic::Isolated::run(
+                sub {
+                    kill 'HUP', getppid or die "kill: $!";
+                    Time::HiRes::sleep(0.5);
+                    return 'checked';
+                }
+            );
+            return { type => 'result', output => $answer[0] };
+        }
+    );
+
+    my $hups = 0;
+    local $SIG{HUP} = sub { $hups++ };    # as the HUP handler of a child of Net::Server::PreFork does
+    $server->process_request;
+    my $reply = Cpanel::JSON::XS->new->decode( $far->getline );
+    is( $reply, { type => 'result', output => 'checked' }, 'a HUP from the parent while a child serves does not end its check' );
+    is( $hups,  0,                                         'and the child ignores it, as it exits after the request anyway' );
 };
 
 subtest 'the modules' => sub {
@@ -271,14 +340,16 @@ subtest _document => sub {
     my @shared;
     my $mock   = Test::MockModule->new('Perl::Critic::Distribution')->redefine( use_document => sub { push @shared, [ @_[ 1, 2 ] ]; return 1 } );
     my $critic = Perl::Critic->new( -profile => "$work/critic.ini" );
-    my $doc    = App::fperlcritic::Server::_document( $critic, $fixture, '/bogus/lib/Fixture.pm' );
-    is( $doc->filename,         '/bogus/lib/Fixture.pm', 'the document has the name of the file of the request' );
+    my $doc    = App::fperlcritic::Server::_document( $critic, $fixture, 'lib/Fixture.pm', '/bogus' );
+    is( $doc->filename,         'lib/Fixture.pm',        'the document has the name of the file as the request gives it' );
     is( scalar @shared,         1,                       'and is given to Perl::Critic::Distribution, which then reads it in place of the file on disk' );
-    is( $shared[0][0],          '/bogus/lib/Fixture.pm', 'for that file' );
+    is( $shared[0][0],          '/bogus/lib/Fixture.pm', 'for that file, in the directory of the request' );
     is( $shared[0][1]->content, $fixture,                'with the source of the request' );
+    my ($violation) = $critic->critique($doc);
+    is( $violation->logical_filename, 'lib/Fixture.pm', 'a violation names the file as perlcritic does, for %f' );
 
     @shared = ();
-    App::fperlcritic::Server::_document( $critic, $fixture, undef );
+    App::fperlcritic::Server::_document( $critic, $fixture, undef, '/bogus' );
     is( \@shared, [], 'a source with no file is not given to it' );
 };
 
@@ -304,39 +375,6 @@ subtest _replace_waiting => sub {
     waitpid $by_status{processing}, 0;
 };
 
-# Start a server on a socket in a directory of its own, in a process group
-# of its own.  Returns the directory, the path of the socket and the pid.
-sub start_server {
-    my $dir    = File::Temp->newdir;
-    my $path   = "$dir/fperlcritic.sock";
-    my $listen = IO::Socket::UNIX->new( Local => $path, Listen => 5 ) or die "Cannot listen on $path: $!";    ## no critic (InputOutput::RequireBriefIOOpen) -- open across the fork, for the server to inherit
-    my $pid    = fork // die "fork: $!";
-    if ( !$pid ) {
-        setpgrp 0, 0;
-        local $ENV{SERVER_STARTER_PORT} = "$path=" . $listen->fileno;
-        my $log = IO::File->new( "$dir/server.log", '>' ) or POSIX::_exit(2);
-        open STDERR, '>&', $log or POSIX::_exit(2);                                                           ## no critic (InputOutput::RequireBriefOpen PreferredModules)
-        App::fperlcritic::Server->run( min_servers => 2, min_spare_servers => 1, max_spare_servers => 2 );
-        POSIX::_exit(0);
-    }
-    $listen->close;
-    return ( $dir, $path, $pid );
-}
-
-# Stop a server that start_server started, and every process of its group.
-sub stop_server {
-    my ($pid) = @_;
-    kill 'TERM', $pid;
-    my $deadline = Time::HiRes::time() + 10;
-    while ( Time::HiRes::time() < $deadline ) {
-        last if waitpid( $pid, POSIX::WNOHANG() ) == $pid;
-        Time::HiRes::sleep(0.1);
-    }
-    kill 'KILL', -$pid;
-    waitpid $pid, 0;
-    return;
-}
-
 # Send one request and give the connection and a sub that reads the answer.
 my $ask = sub {
     my ( $path, %request ) = @_;
@@ -352,45 +390,56 @@ my $rows = sub {
 };
 
 subtest 'a server' => sub {
-    my ( $dir, $path, $pid ) = start_server();
-    my $deadline = Time::HiRes::time() + 10;
-    Time::HiRes::sleep(0.1) while !-S $path && Time::HiRes::time() < $deadline;
+    my ($dir) = FperlcriticTestServer::with_server(
+        sub {
+            my ( $server_dir, $path ) = @_;
+            my $deadline = Time::HiRes::time() + 10;
 
-    my %request = ( file => 'lib/Fixture.pm', critic => { -profile => 'critic.ini' }, format => "%l:%c:%p\n" );
-    my ( undef, $answer ) = $ask->( $path, %request );
-    my $first = $answer->();
-    is( $first->{type},  'result', 'the server answers a request' );
-    is( $rows->($first), $plain,   'with what Perl::Critic gives' );
-    ok( !$first->{loaded}, 'and says that it had to load the profile' );
-    like( $first->{output}, qr/\A2:13:ValuesAndExpressions::ProhibitMagicNumbers\n/xs, 'in the format of the request' );
+            my %request = ( file => 'lib/Fixture.pm', critic => { -profile => 'critic.ini' }, format => "%l:%c:%p\n" );
+            my ( undef, $answer ) = $ask->( $path, %request );
+            my $first = $answer->();
+            is( $first->{type},  'result', 'the server answers a request' );
+            is( $rows->($first), $plain,   'with what Perl::Critic gives' );
+            ok( !$first->{loaded}, 'and says that it had to load the profile' );
+            like( $first->{output}, qr/\A2:13:ValuesAndExpressions::ProhibitMagicNumbers\n/xs, 'in the format of the request' );
+            is( $first->{policies}, 4, 'and says how many policies ran' );
 
-    my $later;
-    while ( Time::HiRes::time() < $deadline + 20 ) {
-        my ( undef, $again ) = $ask->( $path, %request );
-        $later = $again->();
-        last if $later->{loaded};
-        Time::HiRes::sleep(0.2);
-    }
-    ok( $later->{loaded}, 'a later request finds the profile loaded' );
-    is( $rows->($later), $plain, 'and gives the same violations' );
+            my ( undef, $colored ) = $ask->( $path, %request, color => Cpanel::JSON::XS::true() );
+            like( $colored->()->{output}, qr/\e\[/xs, 'a request for color gets the colors of the severities' );
 
-    my ( undef, $refused ) = $ask->( $path, %request, critic => { -allow_unsafe => 1 } );
-    like( $refused->()->{message}, qr/does[ ]not[ ]take[ ]the[ ]option/xs, 'a request that the server does not take gets an error' );
+            my $lister = IO::Socket::UNIX->new( Peer => $path ) or die "Cannot connect to $path: $!";
+            $lister->syswrite( Cpanel::JSON::XS->new->encode( { type => 'files', cwd => "$work", paths => ['critic.ini'] } ) . "\n" );
+            is( Cpanel::JSON::XS->new->decode( $lister->getline ), { type => 'files', files => ['critic.ini'] }, 'a request of type files gets the files' );
 
-    my $client = IO::Socket::UNIX->new( Peer => $path ) or die "Cannot connect: $!";
-    $client->syswrite("not json\n");
-    is( Cpanel::JSON::XS->new->decode( $client->getline )->{type}, 'error', 'so does a line that is not JSON' );
+            my $later;
+            while ( Time::HiRes::time() < $deadline + 20 ) {
+                my ( undef, $again ) = $ask->( $path, %request );
+                $later = $again->();
+                last if $later->{loaded};
+                Time::HiRes::sleep(0.2);
+            }
+            ok( $later->{loaded}, 'a later request finds the profile loaded' );
+            is( $rows->($later), $plain, 'and gives the same violations' );
 
-    my ( $slow, undef ) = $ask->( $path, critic => { -profile => 'slow.ini' } );
-    Time::HiRes::sleep(1);
-    $slow->close;
-    Time::HiRes::sleep(4);
-    ok( !-e "$marks/finished", 'a client that closes the connection stops its check' );
+            my ( undef, $refused ) = $ask->( $path, %request, critic => { -allow_unsafe => 1 } );
+            like( $refused->()->{message}, qr/does[ ]not[ ]take[ ]the[ ]option/xs, 'a request that the server does not take gets an error' );
 
-    my ( undef, $after ) = $ask->( $path, %request );
-    is( $rows->( $after->() ), $plain, 'and the server answers the next request' );
+            my $client = IO::Socket::UNIX->new( Peer => $path ) or die "Cannot connect: $!";
+            $client->syswrite("not json\n");
+            is( Cpanel::JSON::XS->new->decode( $client->getline )->{type}, 'error', 'so does a line that is not JSON' );
 
-    stop_server($pid);
+            my ( $slow, undef ) = $ask->( $path, critic => { -profile => 'slow.ini' } );
+            Time::HiRes::sleep(1);
+            $slow->close;
+            Time::HiRes::sleep(4);
+            ok( !-e "$marks/finished", 'a client that closes the connection stops its check' );
+
+            my ( undef, $after ) = $ask->( $path, %request );
+            is( $rows->( $after->() ), $plain, 'and the server answers the next request' );
+
+            return $server_dir;
+        }
+    );
     my $log = IO::File->new( "$dir/server.log", '<' );
     my @log = $log ? $log->getlines : ();
     ok( ( List::Util::none { /readline|died unexpectedly/xs } @log ), 'the log of the server has no error' ) or diag @log;

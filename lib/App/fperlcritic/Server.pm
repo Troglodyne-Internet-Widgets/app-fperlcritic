@@ -18,11 +18,13 @@ use Cwd                      ();
 use Encode                   ();
 use File::Spec               ();
 use IO::Select               ();
+use List::Util               ();
 use Net::Server::Proto::UNIX ();
 use POSIX                    ();
 use Readonly                 ();
 use Server::Starter          ();
 use Socket                   ();
+use Term::ANSIColor          ();
 use Time::HiRes              ();
 
 use Perl::Critic            ();
@@ -87,8 +89,10 @@ which starts a new server and stops this one when its children finish.
 
 =head1 THE PROTOCOL
 
-A client connects to the socket and sends one request: a line of JSON, then
-the bytes of the source that the line says.
+L<App::fperlcritic::Client> speaks this protocol, and
+L<App::fperlcritic::Client/default_socket> says where the socket is by
+default.  A client connects to the socket and sends one request: a line of
+JSON, then the bytes of the source that the line says.
 
     {"type":"critique","bytes":1234,"cwd":"/path/to/checkout","file":"lib/Foo.pm",
      "critic":{"-profile":"/path/to/checkout/.perlcriticrc","-severity":3},
@@ -105,7 +109,8 @@ profile means what it means to C<perlcritic> in that directory.  Required.
 
 The name of the file that the source is, absolute or relative to C<cwd>.
 Policies that read the name, and L<Perl::Critic::Distribution>, use it.
-Optional.
+The violations name the file as the request does, as C<perlcritic> names it
+as its command line does.  Optional.
 
 =item C<bytes>
 
@@ -126,18 +131,43 @@ The format of each violation in C<output>, as
 L<Perl::Critic::Violation/set_format> takes it.  Without it, the format of the
 C<-verbose> of the profile.
 
+=item C<several_files>
+
+True when the client checks more than one file.  Then the default format
+names the file, as C<perlcritic> does for several files.  Optional.
+
+=item C<color>
+
+Whether C<output> has colors, as C<perlcritic --color>
+gives them, by severity.  Without it, the C<color> of the profile decides, and no color
+when the profile does not say.  Optional.
+
 =back
 
 The server answers with one line of JSON, and closes the connection:
 
-    {"type":"result","final":true,"loaded":true,"output":"...","violations":[
+    {"type":"result","final":true,"loaded":true,"policies":155,
+     "output":"...","violations":[
       {"policy":"Perl::Critic::Policy::...","severity":3,"line":1,"column":1,
        "description":"...","explanation":"..."}]}
 
 or C<{"type":"error","message":"..."}>.  C<final> is there for a later
 version that sends the cheap policies first, in replies of their own.
 C<loaded> says whether the profile was loaded before the request came, which
-is what makes a check fast.
+is what makes a check fast.  C<policies> is how many policies the check
+ran.  C<perlcritic> refuses a check with no policies, and the server does
+not.
+
+A request of type C<files> asks which files C<perlcritic> checks for a list
+of paths.  It has C<cwd> and C<paths>, and no source:
+
+    {"type":"files","cwd":"/path/to/checkout","paths":["lib","bin/foo"]}
+
+The answer gives each path that is not a directory as it is, and the Perl
+files under each directory, as L<Perl::Critic::Utils/all_perl_files> finds
+them:
+
+    {"type":"files","files":["lib/Foo.pm","lib/Foo/Bar.pm","bin/foo"]}
 
 A client that closes the connection before the answer cancels the check, and
 the server stops it at once.  So a client must not shut down its side for
@@ -167,16 +197,17 @@ Readonly::Scalar my $STAMP_INTERVAL => 5;
 # again, in seconds.
 Readonly::Scalar my $RESTART_WAIT => 300;
 
+# The method of Perl::Critic::Config that gives the color of each severity.
+Readonly::Hash my %COLOR_OF => (
+    5 => 'color_severity_highest',
+    4 => 'color_severity_high',
+    3 => 'color_severity_medium',
+    2 => 'color_severity_low',
+    1 => 'color_severity_lowest',
+);
+
 # The options of Perl::Critic->new that a request can give.
 Readonly::Hash my %CRITIC_OPTION => map { $_ => 1 } qw( -profile -severity -theme -include -exclude -force -top -only -single-policy -verbose );
-
-# Where the socket of the server is by default, for a client to find.
-# @returns Maybe[Str]  F<$XDG_RUNTIME_DIR/fperlcritic.sock>, or undef when C<XDG_RUNTIME_DIR> is not set
-# @example my $path = App::fperlcritic::Server->default_socket;
-sub default_socket {
-    my $dir = $ENV{XDG_RUNTIME_DIR} or return;
-    return File::Spec->catfile( $dir, 'fperlcritic.sock' );
-}
 
 # The configuration of Net::Server that this server needs: one request for
 # each child, children that talk to the parent, and no lock around accept,
@@ -222,10 +253,14 @@ sub pre_bind {
 }
 
 # Turn on the speedups, and record the stamps of the modules that are loaded.
+# STDOUT goes to the null device, so that a terminal that started the server
+# does not turn on the colors of a profile, which Perl::Critic reads from it.
 # @returns Bool  true
+# @throws  dies when STDOUT cannot be opened on the null device
 # @example $server->post_bind_hook;
 sub post_bind_hook {
     my ($self) = @_;
+    open STDOUT, '>', File::Spec->devnull or die "Cannot send STDOUT to the null device: $!\n";    ## no critic (InputOutput::RequireBriefOpen PreferredModules) -- STDOUT itself, which IO::File cannot reopen
     'App::fperlcritic'->install;
     $self->{fperlcritic} = { critics => {}, used => {}, uses => 0, stamps => {}, checked => 0 };
     $self->_stamp_modules;
@@ -250,7 +285,12 @@ sub process_request {
         $send->( { type => 'error', message => $@ || 'No request' } );
         return 1;
     }
+
+    # The parent sends HUP to a child that it still counts as waiting, which
+    # this child exits after anyway, and Isolated would end the check for it.
+    local $SIG{HUP} = 'IGNORE';
     my $result = eval {
+        return _perl_files($request) if $request->{type} eq 'files';
         $self->_watched( $client, sub { $self->_critique($request) } );
     };
     $send->( $result // { type => 'error', message => "$@" } );
@@ -355,8 +395,9 @@ sub _request {
     }
     my $request = Cpanel::JSON::XS->new->decode( substr $buffer, 0, $newline + 1, q{} );
     _check_request($request);
-    $read->() while length $buffer < $request->{bytes};
-    die "The request has more bytes than it said\n" if length $buffer > $request->{bytes};
+    my $bytes = $request->{bytes} // 0;
+    $read->() while length $buffer < $bytes;
+    die "The request has more bytes than it said\n" if length $buffer > $bytes;
     $request->{source} = Encode::decode( 'UTF-8', $buffer, Encode::FB_CROAK() );
     return $request;
 }
@@ -364,13 +405,21 @@ sub _request {
 # Die with the reason when a request is not one that this server takes.
 sub _check_request {
     my ($request) = @_;
-    die "A request is a JSON object\n"                        if ref $request ne 'HASH';
-    die "This server takes only a request of type critique\n" if ( $request->{type}  // q{} ) ne 'critique';
-    die "bytes must be a whole number up to $MAX_SOURCE\n"    if ( $request->{bytes} // q{} ) !~ m/\A\d+\z/xs || $request->{bytes} > $MAX_SOURCE;
-    die "cwd must be an absolute directory\n"                 if !defined $request->{cwd} || ref $request->{cwd} || !File::Spec->file_name_is_absolute( $request->{cwd} ) || !-d $request->{cwd};
-    die "file must be a name\n"                               if defined $request->{file}   && ref $request->{file};
-    die "format must be text\n"                               if defined $request->{format} && ref $request->{format};
-    die "critic must be an object\n"                          if defined $request->{critic} && ref $request->{critic} ne 'HASH';
+    die "A request is a JSON object\n" if ref $request ne 'HASH';
+    die "cwd must be an absolute directory\n"
+      if !defined $request->{cwd} || ref $request->{cwd} || !File::Spec->file_name_is_absolute( $request->{cwd} ) || !-d $request->{cwd};
+    my $type = $request->{type} // q{};
+    if ( $type eq 'files' ) {
+        die "paths must be a list of names\n"         if ref $request->{paths} ne 'ARRAY' || List::Util::any { !defined || ref } @{ $request->{paths} };
+        die "A request of type files has no source\n" if $request->{bytes};
+        return 1;
+    }
+    die "This server takes only a request of type critique or files\n" if $type ne 'critique';
+    die "bytes must be a whole number up to $MAX_SOURCE\n"             if ( $request->{bytes} // q{} ) !~ m/\A\d+\z/xs || $request->{bytes} > $MAX_SOURCE;
+    die "file must be a name\n"                                        if defined $request->{file}   && ref $request->{file};
+    die "format must be text\n"                                        if defined $request->{format} && ref $request->{format};
+    die "color must be true or false\n"                                if ref $request->{color}      && !Cpanel::JSON::XS::is_bool( $request->{color} );
+    die "critic must be an object\n"                                   if defined $request->{critic} && ref $request->{critic} ne 'HASH';
 
     foreach my $option ( sort keys %{ $request->{critic} // {} } ) {
         die "This server does not take the option $option of Perl::Critic\n" if !$CRITIC_OPTION{$option};
@@ -412,30 +461,67 @@ sub _critique {
     $self->_tell_parent( $known ? { type => 'used', key => $key } : { type => 'learn', key => $key, request => \%told } );
     my $critic = $known // Perl::Critic->new( _critic_options($request) );
 
-    my $file       = defined $name ? File::Spec->rel2abs( $name, $cwd ) : undef;
-    my $doc        = _document( $critic, $source, $file );
+    my $doc        = _document( $critic, $source, $name, $cwd );
     my @violations = App::fperlcritic::Worker->new( critic => $critic )->critique($doc);
 
-    my $format = $request->{format} // Perl::Critic::Utils::verbosity_to_format( $critic->config->verbose );
-    Perl::Critic::Violation::set_format($format);
+    Perl::Critic::Violation::set_format( $request->{format} // _format( $critic, $request->{several_files} ) );
+    my $config = $critic->config;
+    my $color  = $request->{color} // $config->color;
     return {
         type       => 'result',
         final      => Cpanel::JSON::XS::true(),
         loaded     => $known ? Cpanel::JSON::XS::true() : Cpanel::JSON::XS::false(),
-        output     => join( q{}, map { "$_" } @violations ),
+        policies   => scalar $critic->policies,
+        output     => join( q{}, map { $color ? _colored( $_, $config ) : "$_" } @violations ),
         violations => [ map { _violation($_) } @violations ],
     };
 }
 
+# A violation in the color that the profile gives its severity, as
+# Perl::Critic::Command colors it, which has no public sub for it.
+sub _colored {
+    my ( $violation, $config ) = @_;
+    my $method = $COLOR_OF{ $violation->severity };
+    my $color  = $config->$method;
+    my $string = "$violation";
+    return $string if ( $color // q{} ) eq q{};
+    my $terminator = chomp $string ? "\n" : q{};
+    return Term::ANSIColor::colored( $string, $color ) . $terminator;
+}
+
+# The format of the violations of a check by the verbosity of its profile.
+# perlcritic names the file in the default format when it checks several.
+sub _format {
+    my ( $critic, $several ) = @_;
+    my $verbose = $critic->config->verbose;
+    $verbose = $Perl::Critic::Utils::DEFAULT_VERBOSITY_WITH_FILE_NAME if $several && $verbose eq $Perl::Critic::Utils::DEFAULT_VERBOSITY;
+    return Perl::Critic::Utils::verbosity_to_format($verbose);
+}
+
+# The Perl files that perlcritic checks for the paths of a request: each
+# file as it is, and the Perl files under each directory.
+sub _perl_files {
+    my ($request) = @_;
+    chdir $request->{cwd} or die "Cannot change to $request->{cwd}: $!\n";
+    my @files;
+    foreach my $path ( @{ $request->{paths} } ) {
+        push @files, -d $path ? Perl::Critic::Utils::all_perl_files($path) : $path;
+    }
+    return { type => 'files', files => \@files };
+}
+
 # The document of a source, which Perl::Critic::Distribution reads in place
-# of the file on disk, since the source can be unsaved.
+# of the file on disk, since the source can be unsaved.  The document keeps
+# the name as the request gave it, as perlcritic prints it.  %f of a
+# violation reads the name from the PPI document, which takes it only through
+# the filename attribute that PPI itself sets when it reads a file.
 sub _document {
-    my ( $critic, $source, $file ) = @_;
-    my $ppi = PPI::Document->new( \$source ) or die 'PPI cannot parse the source: ' . PPI::Document->errstr . "\n";
-    'Perl::Critic::Distribution'->use_document( $file, $ppi ) if defined $file && 'Perl::Critic::Distribution'->can('use_document');
+    my ( $critic, $source, $name, $cwd ) = @_;
+    my $ppi = PPI::Document->new( \$source, defined $name ? ( filename => $name ) : () ) or die 'PPI cannot parse the source: ' . PPI::Document->errstr . "\n";
+    'Perl::Critic::Distribution'->use_document( File::Spec->rel2abs( $name, $cwd ), $ppi ) if defined $name && 'Perl::Critic::Distribution'->can('use_document');
     return Perl::Critic::Document->new(
         -source               => $ppi,
-        '-filename-override'  => $file,
+        '-filename-override'  => $name,
         '-program-extensions' => [ $critic->config->program_extensions_as_regexes ],
     );
 }

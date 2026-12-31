@@ -20,7 +20,8 @@ L<App::fperlcritic::Server> says what a request is, and how the server
 answers it.
 
 Put the socket in F<$XDG_RUNTIME_DIR>, which only its user can enter, as
-C<< App::fperlcritic::Server->default_socket >> says.  The arguments of this
+C<< App::fperlcritic::Client->default_socket >> says.  F<fperlcritic> asks
+the server at that socket.  The arguments of this
 program go to L<Net::Server>, for example C<--log_level=4>.
 
 =cut

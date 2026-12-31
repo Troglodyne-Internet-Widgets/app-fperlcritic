@@ -52,6 +52,13 @@ The speedups so far:
     loaded, and answers each check from a child that it forked before the check
     came.  So a check pays for no new process and no load of the policies.
 
+- [App::fperlcritic::Command](https://metacpan.org/pod/App%3A%3Afperlcritic%3A%3ACommand)
+
+    `fperlcritic` takes the command line of `perlcritic` and prints its
+    report.  It asks `fperlcritic-server` through [App::fperlcritic::Client](https://metacpan.org/pod/App%3A%3Afperlcritic%3A%3AClient),
+    which loads no part of Perl::Critic.  When the server cannot answer, it
+    checks in its own process with the speedups above.
+
 # METHODS
 
 ## install
