@@ -195,7 +195,7 @@ sub critique {
         $self->_refresh_distribution( $doc, $queue );
         my ( $found, $suppressed, $measured ) = App::fperlcritic::Isolated::run(
             sub {
-                my ( @found, @suppressed, %measured );
+                my ( %found, @suppressed, %measured );
                 MCE->new(
                     max_workers => $self->{jobs},
                     chunk_size  => 1,
@@ -206,7 +206,7 @@ sub critique {
                         my %took;
                         my @of_policy = _timed( $queue->[ $chunk->[0] ], $doc, \%took );
                         MCE->gather( cost  => %took );
-                        MCE->gather( found => @of_policy ) if @of_policy;
+                        MCE->gather( found => $chunk->[0], @of_policy ) if @of_policy;
                     },
                     user_end => sub { MCE->gather( suppressed => $doc->suppressed_violations ) },
                     gather   => sub {
@@ -216,9 +216,18 @@ sub critique {
                             @measured{ keys %took } = values %took;
                             return;
                         }
-                        push @{ $kind eq 'found' ? \@found : \@suppressed }, @gathered;
+                        if ( $kind eq 'found' ) {
+                            my ( $at, @of_policy ) = @gathered;
+                            $found{$at} = \@of_policy;
+                            return;
+                        }
+                        push @suppressed, @gathered;
                     },
                 )->run;
+
+                # In the order of the queue, which is the order of Perl::Critic,
+                # so that violations at one place sort as Perl::Critic sorts them.
+                my @found = map { @{ $found{$_} } } sort { $a <=> $b } keys %found;
                 return ( \@found, \@suppressed, \%measured );
             }
         );

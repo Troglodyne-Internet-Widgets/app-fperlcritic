@@ -58,6 +58,13 @@ F<fperlcritic-server> keeps Perl::Critic and the policies of each profile
 loaded, and answers each check from a child that it forked before the check
 came.  So a check pays for no new process and no load of the policies.
 
+=item L<App::fperlcritic::Command>
+
+F<fperlcritic> takes the command line of F<perlcritic> and prints its
+report.  It asks F<fperlcritic-server> through L<App::fperlcritic::Client>,
+which loads no part of Perl::Critic.  When the server cannot answer, it
+checks in its own process with the speedups above.
+
 =back
 
 =cut

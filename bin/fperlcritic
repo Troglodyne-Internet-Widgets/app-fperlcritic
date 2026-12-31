@@ -1,0 +1,25 @@
+#!perl
+use 5.014;
+use strict;
+use warnings FATAL => 'all';
+use re '/aa';
+
+# PODNAME: fperlcritic
+# ABSTRACT: Check Perl as perlcritic does, through fperlcritic-server when it listens
+
+use App::fperlcritic::Command ();
+
+=head1 SYNOPSIS
+
+    fperlcritic --profile .perlcriticrc lib bin
+
+=head1 DESCRIPTION
+
+Takes the command line of F<perlcritic>, and prints what F<perlcritic>
+prints, with the same exit status.  When F<fperlcritic-server> listens, the
+server checks the files.  L<App::fperlcritic::Command> says when the program
+checks in its own process instead.
+
+=cut
+
+exit App::fperlcritic::Command->run(@ARGV);

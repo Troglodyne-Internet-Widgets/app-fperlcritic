@@ -26,6 +26,7 @@ use File::Temp                 ();
 use IO::File                   ();
 use Perl::Critic               ();
 use Test::MockModule           ();
+use Time::HiRes                ();
 use List::Util                 ();
 use Perl::Critic::Distribution ();    ## no critic (ProhibitUnusedImports) -- loaded for the worker to find, and for the mock to redefine
 
@@ -78,6 +79,23 @@ subtest critique => sub {
         my $worker = App::fperlcritic::Worker->new( critic => $critic->(), jobs => $jobs );
         is( $rows->( $worker->critique( \$fixture ) ), $plain, "with $jobs jobs, critique gives what Perl::Critic gives" );
     }
+};
+
+subtest 'violations at one place' => sub {
+    my $at_start = "only = 1\nseverity = 1\n[Modules::RequireVersionVar]\n[Modules::RequireExplicitPackage]\n[Modules::RequireEndWithOne]\n";
+    my $source   = "my \$x = 1;\n";
+    my @plain    = Perl::Critic->new( -profile => \$at_start )->critique( \$source );
+    my @places;
+    foreach my $violation (@plain) { push @places, join q{:}, @{ $violation->location }[ 0, 1 ] }
+    is( \@places, [ ('1:1') x 3 ], 'the three policies report at one place' );
+
+    # The first policy of Perl::Critic finishes last, so that a worker that
+    # keeps the order in which the policies finish puts its violation last.
+    my $slow     = Test::MockModule->new('Perl::Critic::Policy::Modules::RequireEndWithOne');
+    my $violates = $slow->original('violates');
+    $slow->redefine( violates => sub { Time::HiRes::sleep(1); return $violates->(@_) } );
+    my $worker = App::fperlcritic::Worker->new( critic => Perl::Critic->new( -profile => \$at_start ), jobs => 3 );
+    is( $rows->( $worker->critique( \$source ) ), $rows->(@plain), 'in parallel, they come in the order of Perl::Critic, which perlcritic prints' );
 };
 
 subtest warm => sub {
