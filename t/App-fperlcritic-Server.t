@@ -17,9 +17,10 @@ C<< Perl::Critic->critique >> gives for the same source and options, and that
 it answers no other user.  The parts of this test that start a server run it
 with F<t/lib/FperlcriticTestServer.pm>, as C<start_server> would.
 
-A policy of this test sleeps, so that a client can cancel a check while it
-runs.  Perl::Critic finds its policies when it loads, so the policy is
-written into C<@INC> before Perl::Critic loads.
+A policy of this test writes its process ID when it starts, and then waits for 30
+seconds, so that a client can cancel a check while it runs.  Perl::Critic
+finds its policies when it loads, so the policy is written into C<@INC>
+before Perl::Critic loads.
 
 =cut
 
@@ -46,7 +47,11 @@ sub default_severity     { return 5 }
 sub default_themes       { return () }
 sub applies_to           { return 'PPI::Document' }
 sub violates {
-    Time::HiRes::sleep(3);
+    my \$started = IO::File->new( '$marks/started.tmp', '>' ) or die "started: \$!";
+    print {\$started} \$\$;
+    \$started->close;
+    rename '$marks/started.tmp', '$marks/started' or die "rename: \$!";
+    Time::HiRes::sleep(30);
     my \$mark = IO::File->new( '$marks/finished', '>' );
     return;
 }
@@ -69,6 +74,7 @@ use Test::MockModule    ();
 use Time::HiRes         ();
 
 use FindBin::libs;
+use FperlcriticPoll       ();
 use FperlcriticTestServer ();
 
 use App::fperlcritic::Server;
@@ -237,25 +243,24 @@ subtest process_request => sub {
     my $mock = Test::MockModule->new('App::fperlcritic::Server');
     $mock->redefine( _from_this_user => sub { return 1 } );
     $mock->redefine( _request        => sub { return { type => 'critique' } } );
+    my $during;
     $mock->redefine(
         _critique => sub {
-            my @answer = App::fperlcritic::Isolated::run(
-                sub {
-                    kill 'HUP', getppid or die "kill: $!";
-                    Time::HiRes::sleep(0.5);
-                    return 'checked';
-                }
-            );
-            return { type => 'result', output => $answer[0] };
+            $during = $SIG{HUP};
+            kill 'HUP', $$ or die "kill: $!";
+            return { type => 'result', output => 'checked' };
         }
     );
 
-    my $hups = 0;
-    local $SIG{HUP} = sub { $hups++ };    # as the HUP handler of a child of Net::Server::PreFork does
+    my $hups    = 0;
+    my $handler = sub { $hups++ };    # as the HUP handler of a child of Net::Server::PreFork does
+    local $SIG{HUP} = $handler;
     $server->process_request;
     my $reply = Cpanel::JSON::XS->new->decode( $far->getline );
-    is( $reply, { type => 'result', output => 'checked' }, 'a HUP from the parent while a child serves does not end its check' );
-    is( $hups,  0,                                         'and the child ignores it, as it exits after the request anyway' );
+    is( $reply,    { type => 'result', output => 'checked' }, 'a child answers a request' );
+    is( $during,   'IGNORE',                                  'and ignores HUP while it checks, so that App::fperlcritic::Isolated keeps it ignored for MCE' );
+    is( $hups,     0,                                         'so a HUP from the parent then does not reach the handler of the child' );
+    is( $SIG{HUP}, $handler,                                  'and the child has its handler back after the request' );
 };
 
 subtest 'the modules' => sub {
@@ -355,21 +360,24 @@ subtest _document => sub {
 
 subtest _replace_waiting => sub {
     my %children;
+    my ( $ready, $tell ) = IO::Socket::UNIX->socketpair( Socket::AF_UNIX(), Socket::SOCK_STREAM(), Socket::PF_UNSPEC() ) or die "socketpair: $!";
     foreach my $status (qw( waiting processing )) {
         my $pid = fork // die "fork: $!";
         if ( !$pid ) {
             local $SIG{HUP} = sub { POSIX::_exit(0) };
+            $tell->syswrite("\n");
             Time::HiRes::sleep(30);
             POSIX::_exit(1);
         }
         $children{$pid} = { status => $status };
     }
+    foreach my $pid ( keys %children ) { $ready->getline // die "A child ended before it had its handler of HUP: $pid\n" }
     my $server = $object->();
     $server->{server}{children} = \%children;
-    Time::HiRes::sleep(0.2);
     $server->_replace_waiting;
     my %by_status = map { ( $children{$_}{status} => $_ ) } keys %children;
-    is( waitpid( $by_status{waiting},    0 ),                $by_status{waiting}, 'a child that waits is asked to exit' );
+    is( waitpid( $by_status{waiting}, 0 ),                   $by_status{waiting}, 'a child that waits is asked to exit' );
+    is( $?,                                                  0,                   'by HUP, and not after its 30 seconds' );
     is( waitpid( $by_status{processing}, POSIX::WNOHANG() ), 0,                   'a child that checks a request is not' );
     kill 'KILL', $by_status{processing};
     waitpid $by_status{processing}, 0;
@@ -393,7 +401,6 @@ subtest 'a server' => sub {
     my ($dir) = FperlcriticTestServer::with_server(
         sub {
             my ( $server_dir, $path ) = @_;
-            my $deadline = Time::HiRes::time() + 10;
 
             my %request = ( file => 'lib/Fixture.pm', critic => { -profile => 'critic.ini' }, format => "%l:%c:%p\n" );
             my ( undef, $answer ) = $ask->( $path, %request );
@@ -411,14 +418,15 @@ subtest 'a server' => sub {
             $lister->syswrite( Cpanel::JSON::XS->new->encode( { type => 'files', cwd => "$work", paths => ['critic.ini'] } ) . "\n" );
             is( Cpanel::JSON::XS->new->decode( $lister->getline ), { type => 'files', files => ['critic.ini'] }, 'a request of type files gets the files' );
 
-            my $later;
-            while ( Time::HiRes::time() < $deadline + 20 ) {
-                my ( undef, $again ) = $ask->( $path, %request );
-                $later = $again->();
-                last if $later->{loaded};
-                Time::HiRes::sleep(0.2);
-            }
-            ok( $later->{loaded}, 'a later request finds the profile loaded' );
+            my $later = FperlcriticPoll::poll(
+                sub {
+                    my ( undef, $again ) = $ask->( $path, %request );
+                    my $reply = $again->();
+                    return $reply->{loaded} ? $reply : undef;
+                },
+                30
+            );
+            ok( $later, 'a later request finds the profile loaded' );
             is( $rows->($later), $plain, 'and gives the same violations' );
 
             my ( undef, $refused ) = $ask->( $path, %request, critic => { -allow_unsafe => 1 } );
@@ -429,10 +437,12 @@ subtest 'a server' => sub {
             is( Cpanel::JSON::XS->new->decode( $client->getline )->{type}, 'error', 'so does a line that is not JSON' );
 
             my ( $slow, undef ) = $ask->( $path, critic => { -profile => 'slow.ini' } );
-            Time::HiRes::sleep(1);
+            ok( FperlcriticPoll::poll( sub { -e "$marks/started" } ), 'a check starts that runs for 30 seconds' );
+            my $started = IO::File->new( "$marks/started", '<' ) or die "Cannot read $marks/started: $!";
+            my $checker = $started->getline;
             $slow->close;
-            Time::HiRes::sleep(4);
-            ok( !-e "$marks/finished", 'a client that closes the connection stops its check' );
+            ok( FperlcriticPoll::poll( sub { !kill 0, $checker } ), 'a client that closes the connection stops its check' );
+            ok( !-e "$marks/finished",                              'before the check finishes' );
 
             my ( undef, $after ) = $ask->( $path, %request );
             is( $rows->( $after->() ), $plain, 'and the server answers the next request' );

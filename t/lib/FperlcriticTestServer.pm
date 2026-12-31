@@ -9,9 +9,9 @@ use File::Temp       ();
 use IO::File         ();
 use IO::Socket::UNIX ();
 use POSIX            ();
-use Time::HiRes      ();
 
 use App::fperlcritic::Server ();
+use FperlcriticPoll          ();
 
 =head1 NAME
 
@@ -57,8 +57,7 @@ sub start {
         POSIX::_exit(0);
     }
     $listen->close;
-    my $deadline = Time::HiRes::time() + 10;
-    Time::HiRes::sleep(0.1) while !-S $path && Time::HiRes::time() < $deadline;
+    FperlcriticPoll::poll( sub { -S $path } );
     return ( $dir, $path, $pid );
 }
 
@@ -66,13 +65,9 @@ sub start {
 sub stop {
     my ($pid) = @_;
     kill 'TERM', $pid;
-    my $deadline = Time::HiRes::time() + 10;
-    while ( Time::HiRes::time() < $deadline ) {
-        last if waitpid( $pid, POSIX::WNOHANG() ) == $pid;
-        Time::HiRes::sleep(0.1);
-    }
+    my $reaped = FperlcriticPoll::poll( sub { waitpid( $pid, POSIX::WNOHANG() ) == $pid } );
     kill 'KILL', -$pid;
-    waitpid $pid, 0;
+    waitpid $pid, 0 if !$reaped;
     return;
 }
 

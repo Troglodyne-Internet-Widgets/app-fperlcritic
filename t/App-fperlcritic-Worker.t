@@ -26,9 +26,11 @@ use File::Temp                 ();
 use IO::File                   ();
 use Perl::Critic               ();
 use Test::MockModule           ();
-use Time::HiRes                ();
 use List::Util                 ();
 use Perl::Critic::Distribution ();    ## no critic (ProhibitUnusedImports) -- loaded for the worker to find, and for the mock to redefine
+
+use FindBin::libs;
+use FperlcriticPoll ();
 
 use App::fperlcritic::Cost ();
 use App::fperlcritic::Worker;
@@ -89,11 +91,31 @@ subtest 'violations at one place' => sub {
     foreach my $violation (@plain) { push @places, join q{:}, @{ $violation->location }[ 0, 1 ] }
     is( \@places, [ ('1:1') x 3 ], 'the three policies report at one place' );
 
-    # The first policy of Perl::Critic finishes last, so that a worker that
-    # keeps the order in which the policies finish puts its violation last.
+    # The first policy of Perl::Critic waits until the other two finish, so
+    # that a worker that keeps the order in which the policies finish puts
+    # its violation last.
+    my $finished = File::Temp->newdir;
+    my @mocks;
+    foreach my $name (qw( RequireVersionVar RequireExplicitPackage )) {
+        my $mock     = Test::MockModule->new("Perl::Critic::Policy::Modules::$name");
+        my $violates = $mock->original('violates');
+        $mock->redefine(
+            violates => sub {
+                my @violations = $violates->(@_);
+                IO::File->new( "$finished/$name", '>' ) or die "Cannot write $finished/$name: $!";
+                return @violations;
+            }
+        );
+        push @mocks, $mock;
+    }
     my $slow     = Test::MockModule->new('Perl::Critic::Policy::Modules::RequireEndWithOne');
     my $violates = $slow->original('violates');
-    $slow->redefine( violates => sub { Time::HiRes::sleep(1); return $violates->(@_) } );
+    $slow->redefine(
+        violates => sub {
+            FperlcriticPoll::poll( sub { -e "$finished/RequireVersionVar" && -e "$finished/RequireExplicitPackage" } ) or die "The other policies did not finish\n";
+            return $violates->(@_);
+        }
+    );
     my $worker = App::fperlcritic::Worker->new( critic => Perl::Critic->new( -profile => \$at_start ), jobs => 3 );
     is( $rows->( $worker->critique( \$source ) ), $rows->(@plain), 'in parallel, they come in the order of Perl::Critic, which perlcritic prints' );
 };

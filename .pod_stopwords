@@ -103,6 +103,7 @@ filetest
 formatter
 formatters
 fperlcritic
+FperlcriticPoll
 FperlcriticTestServer
 FQDN
 GiB
